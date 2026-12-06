@@ -1,6 +1,7 @@
 /** One transport lifetime, including pending work and confirmed closure. */
 
 import type { Client, Transport } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { withDeadline } from './deadline.ts'
 import { McpLocalError } from './diagnostic.ts'
 import { createTransport } from './transport.ts'
@@ -37,10 +38,19 @@ export class McpGeneration {
     let closing: Promise<void> | undefined
     transport.close = () => closing ??= close()
     const start = transport.start.bind(transport)
-    transport.start = () => {
+    transport.start = async () => {
       this.lifetime.signal.throwIfAborted()
       this.started = true
-      return start()
+      try {
+        await start()
+      } catch (error) {
+        // The SDK stdio transport settles start on `spawn` and rejects only when no child
+        // exists; Node throws some spawn errors, such as macOS EBADF, before a ChildProcess is
+        // even created, so `onclose` never fires. Waiting for it would leave closure
+        // unconfirmed and stop reconnection for good. Other transports keep the closure barrier.
+        if (transport instanceof StdioClientTransport && transport.pid === null) this.started = false
+        throw error
+      }
     }
     transport.onclose = () => {
       this.closeObserved = true
