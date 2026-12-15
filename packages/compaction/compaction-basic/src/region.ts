@@ -551,15 +551,24 @@ function buildSummarizationInput(
   const head = systemHead(session, session.surface.nodes[0]!)
   const system = head === undefined ? null : session.deriveEventMessage(head)
   const regionMessages = shadowedSeqs
-    // shadowedSeqs are current surface seqs, so each is a valid log index.
-    // Existing Session history read; migration deferred.
-    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    .map(seq => session.deriveEventMessage(session.eventAt(seq)!))
+    .map(seq => projectSurfaceMessage(session, seq))
     .filter((message): message is Message => message !== null)
   return {
     ...header?.tools === undefined ? {} : { tools: header.tools },
     messages: system === null ? regionMessages : [system, ...regionMessages],
   }
+}
+
+/**
+ * Project one surface node without losing its position when other nodes are hidden.
+ * @param session - Session owning the current surface.
+ * @param seq - Sequence number on that surface.
+ * @returns The model-visible message, or null for a hidden node.
+ */
+export function projectSurfaceMessage(session: Session, seq: SessionSeq): Message | null {
+  // Current surface seqs are valid log indices. Existing Session history read; migration deferred.
+  // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
+  return session.deriveEventMessage(session.eventAt(seq)!)
 }
 
 /** Inspect open-turn, unmatched-compaction, and latest seed-boundary state independently. */

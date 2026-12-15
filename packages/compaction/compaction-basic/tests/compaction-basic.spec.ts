@@ -861,6 +861,60 @@ describe('pressure measurement and retention', () => {
     expect(measure).toHaveBeenCalledTimes(1)
   })
 
+  it('retains the checkpoint and recent tail on a pressure retry and the next step', async () => {
+    const ctx = createContext(2_000)
+    const compact = service({ headroomTokens: 500, retainTokens: 200 }, ctx)
+    const session = Session.create(SessionId('pressure-retry'))
+    session.append('turn/start', { turn: 1 })
+    for (const size of [2_000, 3_600]) {
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'x'.repeat(size) }],
+        source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+    }
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL, maxTokens: 500 } },
+      reason: 'initial',
+    })
+    compact.summary = [{ type: 'text', text: 's'.repeat(1_000) }]
+    const tail = session.deriveMessages().at(-1)
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    const messages = session.deriveMessages()
+    expect(messages).toHaveLength(2)
+    expect(messages[0]).toMatchObject({ role: 'user', source: { kind: 'compact-checkpoint' } })
+    expect(messages[1]).toEqual(tail)
+    expect(await compactIfNeeded(compact, session)).toBeNull()
+    expect(session.deriveMessages()).toEqual(messages)
+    expect(compact.calls).toHaveLength(1)
+  })
+
+  it.each([
+    { thresholdRatio: 0.85, headroomTokens: 500, free: 76, recover: false },
+    { thresholdRatio: 0.85, headroomTokens: 500, free: 75, recover: true },
+    { thresholdRatio: 0.8, headroomTokens: 500, free: 101, recover: false },
+    { thresholdRatio: 0.8, headroomTokens: 500, free: 100, recover: true },
+    { thresholdRatio: 0.5, headroomTokens: 0, free: 1, recover: false },
+    { thresholdRatio: 0.5, headroomTokens: 0, free: 0, recover: true },
+    { thresholdRatio: 1, headroomTokens: 500, free: 1, recover: false },
+    { thresholdRatio: 1, headroomTokens: 500, free: -1, recover: true },
+  ])('checks checkpoint recovery with $free tokens free at ratio $thresholdRatio', async ({
+    thresholdRatio, headroomTokens, free, recover,
+  }) => {
+    const ctx = createContext(2_000)
+    const compact = service({ thresholdRatio, headroomTokens, retainTokens: 0 }, ctx)
+    const session = conversation(1, 'x'.repeat(8_000))
+    compact.summary = [{ type: 'text', text: 's'.repeat(3_000) }]
+    await compactIfNeeded(compact, session, 'context-overflow')
+    const measurement = ctx.tokenMeter.measure(session, session.requestHeader())
+    const measure = vi.spyOn(ctx.tokenMeter, 'measure')
+    measure.mockReturnValue({ ...measurement, totalTokens: 2_000 - free })
+    const stop = new Error('checkpoint recovery')
+    vi.spyOn(compact, 'compactRegion').mockRejectedValueOnce(stop)
+    const pressure = compactIfNeeded(compact, session)
+    if (recover) await expect(pressure).rejects.toBe(stop)
+    else await expect(pressure).resolves.toBeNull()
+  })
+
   it('bounds retries when a shrinking checkpoint remains above threshold', async () => {
     const compact = service({
       auto: false,

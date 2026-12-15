@@ -6,7 +6,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
+import { CompactionEngine, isCompactCheckpointSource, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
@@ -25,6 +25,7 @@ import {
 import {
   assertNoActiveCompaction,
   compactSurfaceRegion,
+  projectSurfaceMessage,
   selectCompactableRange,
 } from './region.ts'
 import { summarizeWithLlm } from './summarizer.ts'
@@ -281,7 +282,8 @@ export class BasicCompactionEngine extends CompactionEngine {
 
   /**
    * Compact for replayed step-boundary pressure or one provider-confirmed context
-   * overflow. Both triggers price the latest durable routed request envelope;
+   * overflow. Pressure leaves a lone checkpoint intact while the request has
+   * spare capacity beyond the safety margin. Both triggers price the latest durable routed request envelope;
    * overflow bypasses the normal threshold and retained-tail policy so it can
    * force one useful balanced reduction.
    * @param agent - agent whose latest durable routed request is measured.
@@ -334,11 +336,11 @@ export class BasicCompactionEngine extends CompactionEngine {
         + 'configure contextWindow on that adapter model',
       )
     }
-    const spec = resolveCompactSpec(
-      policy,
-      info.context.contextWindow,
-      reservedCompletionTokens(header, info.defaultMaxTokens),
-    )
+    const reserve = reservedCompletionTokens(header, info.defaultMaxTokens)
+    const spec = resolveCompactSpec(policy, info.context.contextWindow, reserve)
+    const messageBudget = info.context.contextWindow - reserve
+    const margin = policy.headroomTokens - Math.floor(policy.thresholdRatio * policy.headroomTokens)
+    const checkpointCeiling = messageBudget - margin
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
     // Once pressure qualifies, land the model-free pass before choosing a
@@ -358,6 +360,12 @@ export class BasicCompactionEngine extends CompactionEngine {
           'no safe compaction range can reduce context below threshold '
           + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
         )
+      }
+      // Retries and later steps can select a checkpoint alone. Keep it until new
+      // history joins the range or pressure consumes the remaining safety margin.
+      if (!requireBelowThreshold && range.start === range.end && measurement.totalTokens < checkpointCeiling) {
+        const message = projectSurfaceMessage(agent.session, range.start)
+        if (message?.role === 'user' && isCompactCheckpointSource(message.source)) return result
       }
       result = await this.compactRegion(range.start, range.end, agent, signal)
       measurement = meter.measure(agent.session, header)

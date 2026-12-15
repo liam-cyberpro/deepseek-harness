@@ -1,5 +1,5 @@
-# With 1,800 tokens of headroom, a 1,000-token output reservation lowers the
-# trigger from 6,980 to 5,980, between the history and its condensed replacement.
+# The output reservation lowers the trigger from 6,780 to 5,780. Both the
+# original history and the checkpoint with its retained tool pair exceed it.
 
 
 - id: agent-instructions
@@ -19,7 +19,7 @@
   name: '@deepseek-ai/dsh-compaction-basic'
   config:
     thresholdRatio: 0.8
-    headroomTokens: 1800
+    headroomTokens: 2200
     retainTokens: 20
     maxTokens: 32
 
