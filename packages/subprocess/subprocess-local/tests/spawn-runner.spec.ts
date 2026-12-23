@@ -55,6 +55,7 @@ const scratch: string[] = []
 afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true })
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 function track<T extends { directory: string }>(files: T): T {
@@ -394,6 +395,11 @@ describe('runner launch inputs', () => {
   })
 
   it('resolves Windows executables with target-cwd and PATH search semantics', () => {
+    // The default search starts in the target cwd only while the host's
+    // NoDefaultCurrentDirectoryInExePath is unset, and some agent hosts export it.
+    for (const key of Object.keys(process.env)) {
+      if (key.toUpperCase() === 'NODEFAULTCURRENTDIRECTORYINEXEPATH') vi.stubEnv(key, undefined)
+    }
     const probed: string[] = []
     const exists = (candidate: string): boolean => {
       probed.push(candidate)
