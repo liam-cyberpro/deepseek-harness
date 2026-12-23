@@ -69,8 +69,13 @@ function fakeSeatbeltExec(status: number): string {
   return exec
 }
 
-/** The seatbelt read-only profile — every seatbelt profile starts with these forms. */
-const SEATBELT_RO_PROFILE = '(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))'
+/**
+ * The seatbelt read-only profile — every seatbelt profile starts with these forms.
+ * `(deny user-preference-write)` closes the cfprefsd route: `defaults write <domain>`
+ * asks the preferences daemon to write `~/Library/Preferences/<domain>.plist` on the
+ * caller's behalf, outside `(deny file-write*)`.
+ */
+const SEATBELT_RO_PROFILE = '(version 1) (allow default) (deny file-write*) (deny user-preference-write) (allow file-write* (literal "/dev/null"))'
 
 describe('profile dialects', () => {
   it('bwrap read-only: whole tree read-only with fresh /dev and private PID-scoped /proc, no writable mounts', () => {

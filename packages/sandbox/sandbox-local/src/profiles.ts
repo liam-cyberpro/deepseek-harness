@@ -47,11 +47,19 @@ function sbplString(path: string): string {
  * so the Seatbelt grant and the in-process fs fence
  * (`@deepseek-ai/dsh-fs-sandbox`) can never drift apart; the helper adds the
  * documented Seatbelt temp areas.
+ *
+ * `(deny user-preference-write)` closes a write route that `(deny file-write*)`
+ * alone leaves open: `defaults write <domain>` (and any CFPreferences /
+ * NSUserDefaults setter) hands the value to the per-user `cfprefsd`, which
+ * writes `~/Library/Preferences/<domain>.plist` itself, outside the fence.
+ * `cfprefsd` checks the caller's sandbox for this operation and refuses the
+ * write; preference reads stay allowed, so tools that read their settings keep
+ * working. Both write-limited modes share it because both share these forms.
  * @param policy - file-effect policy to express as an SBPL profile.
  * @returns sandbox-exec arguments before the trailing separator and command argv.
  */
 export function seatbeltProfileArgs(policy: SandboxPolicy): string[] {
-  const forms = ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* (literal ${sbplString('/dev/null')}))`]
+  const forms = ['(version 1)', '(allow default)', '(deny file-write*)', '(deny user-preference-write)', `(allow file-write* (literal ${sbplString('/dev/null')}))`]
   const roots = writableRoots(policy)
   if (roots.length > 0) {
     forms.push(`(allow file-write* ${roots.map(root => `(subpath ${sbplString(root)})`).join(' ')})`)
