@@ -1,6 +1,6 @@
 /**
- * Settings shell contract — the types of the `sidebar.settings` occupant this
- * package renders. They live here rather than in ui-settings because they
+ * Settings shell contract — the types of the `sidebar.settings` occupant and the
+ * `shell.overlay` Settings window this package renders. They live here rather than in ui-settings because they
  * reference the sidebar's own slot type: ui-settings is the settings domain's
  * base layer and must not depend on any `ui-*` presentation package, or the
  * reference graph closes a cycle through ui-sidebar → ui-layout → ui-theme.
@@ -34,9 +34,9 @@ export interface SettingsOnboardingStep {
 }
 
 /**
- * Registrant-private injected share of the settings shell (assembled in
- * apply): connection state and ledger projections arrive as hook-compartment
- * sources, while the reconnect command remains a plain callback.
+ * Registrant-private injected share of the settings trigger row (assembled in
+ * apply): connection state arrives as a hook-compartment source, while the
+ * reconnect command remains a plain callback.
  */
 export type SettingsRootInjected = {
   /** Request the current shell-owned update action. */
@@ -50,6 +50,30 @@ export type SettingsRootInjected = {
     desktopUpdate: HostObservable<DesktopUpdateView>
     /** Connection-owned state for the current Host connection. */
     connectionState: HostObservable<ConnectionState | undefined>
+  }
+}
+
+/**
+ * Full component props of the settings trigger row, the `sidebar.settings`
+ * occupant (wide/rail state from the sidebar owner share, the declared render
+ * shares and the injected face). The declared store shares modal visibility
+ * and the reopened onboarding editor with the Settings window.
+ */
+export type SettingsRootComponentProps =
+  PropsRuntime<'sidebar.settings'>
+  & PropsRenderSlots<'settings.launcher' | 'settings.trigger'>
+  & InjectFace<SettingsRootInjected>
+  & PropsLocale<'settings'>
+  & PropsStore<ReturnType<typeof createSettingsShellStore>>
+
+/**
+ * Registrant-private injected share of the Settings window (assembled in
+ * apply): the ledger projections and the frame seat's occupancy arrive as hook-compartment sources.
+ */
+export type SettingsWindowInjected = {
+  hooks: {
+    /** Whether a plugin fills the `settings.frame` seat. */
+    frameFilled: HostObservable<boolean>
     /** settings.section ledger projected into ordered nav rows. */
     sections: HostObservable<readonly SettingsSectionRow[]>
     /** settings.onboarding ledger projected into coordinator order. */
@@ -58,16 +82,14 @@ export type SettingsRootInjected = {
 }
 
 /**
- * Full component props of the settings shell root: the sidebar owner share
- * (wide/rail state) plus the declared render shares and the injected face
- * (hooks compartment bound to useSections). The declared store shares modal
- * visibility and section selection with application commands.
+ * Full component props of the Settings window, the `shell.overlay` entry
+ * `settings-window`: the declared render shares, the injected face and the
+ * store shared with the trigger row.
  */
-export type SettingsRootComponentProps =
-  PropsRuntime<'sidebar.settings'>
+export type SettingsWindowComponentProps =
+  PropsRuntime<'shell.overlay'>
   & PropsRenderSlots<
-    | 'settings.launcher'
-    | 'settings.trigger'
+    | 'settings.frame'
     | 'settings.header'
     | 'settings.action'
     | 'settings.close'
@@ -75,6 +97,26 @@ export type SettingsRootComponentProps =
     | 'settings.section.icon'
     | 'settings.onboarding'
   >
-  & InjectFace<SettingsRootInjected>
+  & InjectFace<SettingsWindowInjected>
   & PropsLocale<'settings'>
   & PropsStore<ReturnType<typeof createSettingsShellStore>>
+
+/**
+ * Registrant-private injected share of the hidden-sidebar status row, the
+ * `shell.overlay` entry `settings-sidebar-status`: the same connection and
+ * update sources the trigger row reads, plus whether the sidebar is hidden.
+ */
+export type HiddenSidebarStatusInjected = {
+  /** Request the current shell-owned update action. */
+  openDesktopUpdate: () => void
+  /** Request a fresh logical generation and physical WebSocket immediately. */
+  reconnect: () => void
+  hooks: {
+    /** Whether `ctx.layout.hideSidebar()` currently hides the sidebar. */
+    sidebarHidden: HostObservable<boolean>
+    /** Shared Electron status for every location. */
+    desktopUpdate: HostObservable<DesktopUpdateView>
+    /** Connection-owned state for the current Host connection. */
+    connectionState: HostObservable<ConnectionState | undefined>
+  }
+}

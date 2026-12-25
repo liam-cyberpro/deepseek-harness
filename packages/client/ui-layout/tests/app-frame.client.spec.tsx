@@ -63,9 +63,13 @@ function resize(width: number): void {
   })
 }
 
-function mountFrame(windowWidth = frameWidth, content?: AppFrameProps['renderSlot']) {
+function mountFrame(
+  windowWidth = frameWidth,
+  content?: AppFrameProps['renderSlot'],
+  existing?: ReturnType<ReturnType<typeof createLayoutStore>['create']>,
+) {
   vi.stubGlobal('innerWidth', windowWidth)
-  const instance = createLayoutStore().create()
+  const instance = existing ?? createLayoutStore().create()
   const slotCalls: { key: string; props: object; options: RenderOpts | undefined }[] = []
   const renderSlot: AppFrameProps['renderSlot'] = (key, owner, options) => {
     slotCalls.push({ key, props: owner, options })
@@ -795,5 +799,154 @@ describe('sidebar drawer', () => {
     resize(767)
     expect(sidebarOwner().collapsed).toBe(true)
     expect(tracks(frame)).toEqual([0, 0])
+  })
+})
+
+describe('AppFrame sidebar holds', () => {
+  it('draws the sidebar, handle and tracks as before while no hold is alive', () => {
+    const { frame, instance, getByTestId, sidebarOwner } = mountFrame()
+    expect(instance.getSnapshot().layoutInfo.sidebarHolds).toBe(0)
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(tracks(frame)).toEqual([280, 0])
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 280, drawer: false })
+    expect(getByTestId('sidebar-content').closest('[inert], [aria-hidden]')).toBeNull()
+    expect(handleFor(frame, 'sidebar')).toBeTruthy()
+  })
+
+  it('collapses the column to zero but keeps the slot mounted, inert and out of the accessibility tree', () => {
+    const { frame, instance, getByTestId, sidebarOwner } = mountFrame()
+    const sidebar = getByTestId('sidebar-content')
+    act(() => { instance.actions.setSidebar(360) })
+    act(() => { instance.actions.holdSidebar() })
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(true)
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false })
+    // The same element stays mounted, as the collapsed macOS sidebar does.
+    expect(getByTestId('sidebar-content')).toBe(sidebar)
+    const column = sidebar.parentElement!
+    expect(column.hasAttribute('inert')).toBe(true)
+    expect(column.getAttribute('aria-hidden')).toBe('true')
+    expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
+    expect(instance.getSnapshot().layoutInfo.sidebar).toBe(360)
+    act(() => { instance.actions.releaseSidebar() })
+    expect(tracks(frame)).toEqual([360, 0])
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(getByTestId('sidebar-content')).toBe(sidebar)
+    expect(column.hasAttribute('inert')).toBe(false)
+    expect(column.hasAttribute('aria-hidden')).toBe(false)
+    expect(handleFor(frame, 'sidebar')).toBeTruthy()
+  })
+
+  it('never plays the track easing when a hold is taken or released', () => {
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.holdSidebar() })
+    expect(frame.dataset.animating).toBeUndefined()
+    act(() => { instance.actions.releaseSidebar() })
+    expect(frame.dataset.animating).toBeUndefined()
+  })
+
+  it('draws the very first paint hidden when a hold exists before the frame mounts', () => {
+    vi.stubGlobal('innerWidth', 1920)
+    const held = createLayoutStore().create()
+    held.actions.holdSidebar()
+    const { frame } = mountFrame(1920, undefined, held)
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(frame.dataset.animating).toBeUndefined()
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+  })
+
+  it('counts holds: the sidebar returns only after the last release', () => {
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.holdSidebar(); instance.actions.holdSidebar() })
+    act(() => { instance.actions.releaseSidebar() })
+    expect(tracks(frame)[0]).toBe(0)
+    act(() => { instance.actions.releaseSidebar() })
+    expect(tracks(frame)[0]).toBe(280)
+    act(() => { instance.actions.releaseSidebar() })
+    expect(instance.getSnapshot().layoutInfo.sidebarHolds).toBe(0)
+  })
+
+  it('leaves the toggle with nobody while held and the preference untouched', () => {
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.holdSidebar() })
+    act(() => { instance.actions.toggleSidebar() })
+    expect(instance.getSnapshot().layoutInfo.sidebar).toBe(280)
+    act(() => { instance.actions.releaseSidebar() })
+    expect(tracks(frame)[0]).toBe(280)
+  })
+
+  it('hides the sidebar at 768px and leaves the drawer unchanged below it', () => {
+    frameWidth = 768
+    const { frame, instance, getByTestId } = mountFrame()
+    act(() => { instance.actions.holdSidebar() })
+    expect(tracks(frame)[0]).toBe(0)
+    expect(getByTestId('sidebar-content').parentElement!.hasAttribute('inert')).toBe(true)
+    resize(767)
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(frame.hasAttribute('data-sidebar-drawer')).toBe(true)
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(false)
+    expect(getByTestId('sidebar-content').parentElement!.hasAttribute('inert')).toBe(false)
+  })
+
+  it('hides a Windows caption window narrower than 768px too, since it has no drawer', () => {
+    document.documentElement.setAttribute('data-windows-titlebar', '')
+    try {
+      frameWidth = 600
+      const { frame, instance, getByTestId } = mountFrame()
+      expect(frame.hasAttribute('data-sidebar-drawer')).toBe(false)
+      act(() => { instance.actions.holdSidebar() })
+      expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+      expect(tracks(frame)[0]).toBe(0)
+      expect(getByTestId('sidebar-content').parentElement!.hasAttribute('inert')).toBe(true)
+      act(() => { instance.actions.toggleSidebar() })
+      expect(instance.getSnapshot().layoutInfo.narrowExpanded).toBe(false)
+      act(() => { instance.actions.releaseSidebar() })
+      expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    } finally {
+      document.documentElement.removeAttribute('data-windows-titlebar')
+    }
+  })
+
+  it('takes over a drawer that is open when the frame grows to 768px', () => {
+    frameWidth = 500
+    const { frame, instance, getByTestId, sidebarOwner } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(sidebarOwner()).toMatchObject({ collapsed: false, drawer: true })
+    act(() => { instance.actions.holdSidebar() })
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(frame.hasAttribute('data-sidebar-drawer')).toBe(true)
+    resize(900)
+    expect(frame.hasAttribute('data-sidebar-drawer')).toBe(false)
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+    expect(frame.querySelector('[data-sidebar-mask]')).toBeNull()
+    expect(tracks(frame)[0]).toBe(0)
+    expect(getByTestId('sidebar-content').parentElement!.hasAttribute('inert')).toBe(true)
+    act(() => { instance.actions.releaseSidebar() })
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(tracks(frame)[0]).toBe(56)
+  })
+
+  it('hides an expanded folded-landscape sidebar the same way', () => {
+    frameWidth = 951
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    act(() => { foldedLandscape.set(true) })
+    expect(tracks(frame)[0]).toBe(475.5)
+    fireEvent.transitionEnd(frame, { propertyName: 'grid-template-columns' })
+    act(() => { instance.actions.holdSidebar() })
+    expect(tracks(frame)[0]).toBe(0)
+    expect(frame.dataset.animating).toBeUndefined()
+    act(() => { instance.actions.releaseSidebar() })
+    expect(tracks(frame)[0]).toBe(475.5)
+  })
+
+  it('does not seat the shell.leading controls of a sidebar nobody can reopen', () => {
+    document.documentElement.dataset.platform = 'darwin'
+    const { frame, instance, queryByTestId } = mountFrame()
+    act(() => { instance.actions.holdSidebar() })
+    expect(frame.querySelector('[data-shell-leading]')).toBeNull()
+    expect(queryByTestId('shell.leading-content')).toBeNull()
   })
 })

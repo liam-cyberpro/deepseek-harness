@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createLayoutStore } from '../src/client/stores.ts'
+import { createLayoutStore, sidebarHeld } from '../src/client/stores.ts'
 import type { MainPanelId } from '../src/client/service.ts'
 
 beforeEach(() => { vi.stubGlobal('innerWidth', 1920) })
@@ -14,6 +14,7 @@ describe('createLayoutStore', () => {
       panelInfo: { activePanelId: null },
       layoutInfo: {
         sidebar: 280,
+        sidebarHolds: 0,
         viewportWidth: 1920,
         narrowExpanded: false,
         rightbar: null,
@@ -137,6 +138,57 @@ describe('main panel selection', () => {
       expect(store.getSnapshot().layoutInfo).not.toBe(previous.layoutInfo)
     },
   )
+})
+
+describe('sidebar holds', () => {
+  it('counts holds and never goes below zero', () => {
+    const { store, actions } = createLayoutStore().create()
+    actions.holdSidebar()
+    actions.holdSidebar()
+    expect(store.getSnapshot().layoutInfo.sidebarHolds).toBe(2)
+    actions.releaseSidebar()
+    actions.releaseSidebar()
+    actions.releaseSidebar()
+    expect(store.getSnapshot().layoutInfo.sidebarHolds).toBe(0)
+  })
+
+  it('applies from the drawer breakpoint up and leaves the drawer unchanged below it', () => {
+    const { store, actions } = createLayoutStore().create()
+    actions.holdSidebar()
+    expect(sidebarHeld(store.getSnapshot().layoutInfo)).toBe(true)
+    actions.setViewportWidth(768)
+    expect(sidebarHeld(store.getSnapshot().layoutInfo)).toBe(true)
+    actions.setViewportWidth(767)
+    expect(sidebarHeld(store.getSnapshot().layoutInfo)).toBe(false)
+    actions.toggleSidebar()
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true)
+  })
+
+  it('applies at any width under a Windows caption, which never has a drawer', () => {
+    document.documentElement.setAttribute('data-windows-titlebar', '')
+    try {
+      const { store, actions } = createLayoutStore().create()
+      actions.holdSidebar()
+      for (const width of [1920, 767, 520]) {
+        actions.setViewportWidth(width)
+        expect(sidebarHeld(store.getSnapshot().layoutInfo)).toBe(true)
+      }
+    } finally {
+      document.documentElement.removeAttribute('data-windows-titlebar')
+    }
+  })
+
+  it('ignores the toggle while held and keeps the saved width', () => {
+    const { store, actions } = createLayoutStore().create()
+    actions.setSidebar(400)
+    actions.holdSidebar()
+    const held = store.getSnapshot()
+    actions.toggleSidebar()
+    expect(store.getSnapshot()).toBe(held)
+    actions.releaseSidebar()
+    actions.toggleSidebar()
+    expect(store.getSnapshot().layoutInfo.sidebar).toBe(0)
+  })
 })
 
 describe('right panel', () => {

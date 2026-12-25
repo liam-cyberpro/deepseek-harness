@@ -5,7 +5,7 @@
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
 import type { MainPanelId } from './service.ts'
 import {
-  clampWidth, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN,
+  clampWidth, hasDrawer, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SIDEBAR_DRAWER_BREAKPOINT, SIDEBAR_MAX, SIDEBAR_MIN,
 } from './columns.ts'
 
@@ -23,6 +23,12 @@ type LayoutState = {
 
 type LayoutInfo = {
   sidebar: number
+  /**
+   * Live `hideSidebar()` holds. While positive and the frame has no drawer,
+   * the sidebar column is hidden; the
+   * `sidebar` preference is left untouched.
+   */
+  sidebarHolds: number
   /** Last positive frame measurement; window width bootstraps the first render. */
   viewportWidth: number
   narrowExpanded: boolean
@@ -52,6 +58,17 @@ type LayoutInfo = {
 }
 
 /**
+ * Whether a `hideSidebar()` hold currently hides the sidebar column: at least
+ * one hold is alive and the frame has no drawer. A drawer is unchanged, so a
+ * hold has no effect while one applies.
+ * @param info - the layout measurements and preferences.
+ * @returns true while a hold hides the sidebar.
+ */
+export function sidebarHeld(info: Pick<LayoutInfo, 'sidebarHolds' | 'viewportWidth'>): boolean {
+  return info.sidebarHolds > 0 && !hasDrawer(info.viewportWidth)
+}
+
+/**
  * Annotation twin of the actions literal below (the export needs a declared
  * return type); drift fails assignability at the defineStore call.
  */
@@ -60,6 +77,8 @@ type LayoutActions = {
   retainMainPanels: (draft: LayoutState, panelIds: readonly string[]) => void
   setSidebar: (draft: LayoutState, px: number) => void
   toggleSidebar: (draft: LayoutState) => void
+  holdSidebar: (draft: LayoutState) => void
+  releaseSidebar: (draft: LayoutState) => void
   setViewportWidth: (draft: LayoutState, width: number) => void
   setRightbar: (draft: LayoutState, px: number) => void
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void
@@ -81,6 +100,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       panelInfo: { activePanelId: null },
       layoutInfo: {
         sidebar: SIDEBAR_DEFAULT,
+        sidebarHolds: 0,
         viewportWidth: window.innerWidth,
         narrowExpanded: false,
         rightbar: null,
@@ -106,10 +126,19 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       },
       // Narrow toggles flip only the override: the width preference survives
       // untouched, so re-widening restores the pre-squeeze layout.
+      // While the sidebar is hidden by a hold there is nothing to toggle, and
+      // flipping the preference would lose the width the user chose.
       toggleSidebar: (d) => {
+        if (sidebarHeld(d.layoutInfo)) return
         d.layoutInfo.rightbarInstant = false
         if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded
         else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0
+      },
+      holdSidebar: (d) => {
+        d.layoutInfo.sidebarHolds += 1
+      },
+      releaseSidebar: (d) => {
+        d.layoutInfo.sidebarHolds = Math.max(0, d.layoutInfo.sidebarHolds - 1)
       },
       // Crossing the breakpoint in either direction drops the override: the
       // narrow default is auto-collapsed, the wide state is the preference.

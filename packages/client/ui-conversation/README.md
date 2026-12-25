@@ -198,6 +198,8 @@ The selector must be a pure function of the owner currency. Its non-null return 
 
 Session title context gestures use the shared [context menu](../ui-context-menu/README.md) with the clicked breadcrumb’s Session. The reusable image gallery receives `getTriggerProps` from its Factory’s injected `useContextMenu` hook.
 
+The single session-scoped `conversation.session.header.title` slot replaces the current Session's title text, the last crumb in the `conversation.session.header` breadcrumb. Its owner props are `{ title }`, the display title, and the Session id arrives as the standard `sessionId` prop; a plugin registers `ctx.slots.register({ name: 'conversation.session.header.title' }, Title)`. The slot is `inline`, so an occupant renders in a span anchor, and without an occupant the header draws its plain title with exactly the markup it had before. Ancestor crumbs, the lineage seat, header actions, utilities and the View tabs are unchanged, and the title area clips overflow, so overlays must portal.
+
 <a id="model-experience"></a>
 ## Model Experience
 

@@ -1,7 +1,9 @@
 /**
  * Settings shell and ownerless-copy plugin, browser half: renders the
- * `sidebar.settings` occupant — panel chrome, section navigation, and the
- * onboarding stage — and registers everything on the Settings pages that
+ * `sidebar.settings` trigger row and, from `shell.overlay`, the Settings window
+ * — panel chrome, section navigation, and the onboarding stage — provides the
+ * `settingsWindow` service that opens and closes it, and registers everything
+ * on the Settings pages that
  * belongs to no single feature: the trigger/header chrome content,
  * local-document action, General section, `settings` dictionaries, and the
  * Host release change confirmation.
@@ -25,14 +27,19 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: pulls ctx.locale into this program.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+// Type-only: pulls the ctx.layout merge (sidebarHidden).
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type {
-  SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
+  HiddenSidebarStatusInjected, SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow, SettingsWindowInjected,
 } from './shell-contract.ts'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { createSettingsShellStore } from './shell-store.ts'
 import { SettingsRoot } from './SettingsRoot.tsx'
+import { SettingsWindow } from './SettingsWindow.tsx'
+import { HiddenSidebarStatus } from './HiddenSidebarStatus.tsx'
+import { createSettingsWindow, type SettingsWindow as SettingsWindowService } from './settings-window.ts'
 import { DesktopUpdateBadge } from './DesktopUpdateIndicator.tsx'
 import type { DesktopUpdateBridge } from '../types.ts'
 import { DesktopChannelSource } from './desktop-channel-source.ts'
@@ -58,6 +65,14 @@ export type { SettingsDocumentActionInjected, SettingsDocumentActionProps } from
 export type { SettingsDocumentState } from './settings-document-store.ts'
 export { SettingsDocumentStore } from './settings-document-store.ts'
 export type { SettingsKey } from './locales.ts'
+export type { SettingsWindow, SettingsWindowState } from './settings-window.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Open and close the Settings window; present while the current Peer may read the settings description. */
+    settingsWindow: SettingsWindowService
+  }
+}
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -68,6 +83,15 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Dictionary namespace owned by this plugin (shell chrome + General copy). */
 const NS = 'settings'
+
+/**
+ * Order of this plugin's settings entries in `shell.overlay`. Other entries
+ * keep the default order 0 (desktop-onboarding, account.platform-page, toasts),
+ * so these sort ahead of them and paint below them: the status pills sat below
+ * the whole overlay layer when the sidebar drew them, and the window and its
+ * onboarding steps portal to the document body, where mount order decides.
+ */
+const OVERLAY_ORDER = -100
 
 /**
  * Required services (cordis fiber inject). The target slots are declared by
@@ -158,6 +182,23 @@ export function apply(ctx: ClientContext): void {
       shortcuts: ctx.shortcuts.catalog,
       desktopUpdate: desktopUpdate.store,
       connectionState: connection.state,
+    },
+  })
+  let frameVersion = -1
+  let frameFilled = false
+  const windowInjected = (): SettingsWindowInjected => ({
+    hooks: {
+      frameFilled: {
+        getSnapshot: () => {
+          const version = ctx.slots.getVersion('settings.frame')
+          if (version !== frameVersion) {
+            frameVersion = version
+            frameFilled = ctx.slots.entries('settings.frame').length > 0
+          }
+          return frameFilled
+        },
+        subscribe: listener => ctx.slots.subscribe('settings.frame', listener),
+      },
       sections: {
         getSnapshot: () => {
           const version = ctx.slots.getVersion('settings.section')
@@ -204,49 +245,81 @@ export function apply(ctx: ClientContext): void {
       },
     },
   })
-  // The settings shell reads this host's configuration, so it follows access to its description.
-  ctx.remoteAccess.whenAccess('settings/describe', () =>
-    ctx.slots.inject('sidebar.settings', () => {
-      const shellHandle = createSettingsShellStore()
-      const shellInstance = shellHandle.create()
-      const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
-      const disposeCommand = ctx.shortcuts.register({
-        id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
-        defaults: {
-          'desktop:macos': { code: 'Comma', modifiers: ['primary'] },
-          'desktop:windows': { code: 'Comma', modifiers: ['primary'] },
-          'desktop:linux': { code: 'Comma', modifiers: ['primary'] },
-          'web:macos': { code: 'Comma', modifiers: ['primary', 'alt'] },
-          'web:windows': { code: 'Comma', modifiers: ['primary', 'alt'] },
-        },
-        regions: ['page', 'editable', 'terminal'], modals: ['settings'],
-        resolve: ({ modal }) => {
-          if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
-          return { status: 'handled', run: () => {
-            if (modal === 'settings') closeTopModal(document)
-            else shellInstance.actions.open()
-          } }
-        },
-      })
-
-      const disposeSlot = ctx.slots.register({
-        name: 'sidebar.settings',
+  // The settings window reads this host's configuration, so the service, the
+  // overlay window and the open command all follow access to its description.
+  ctx.remoteAccess.whenAccess('settings/describe', function* () {
+    const shellHandle = createSettingsShellStore()
+    const shellInstance = shellHandle.create()
+    const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
+    yield ctx.provide('settingsWindow', createSettingsWindow(shellInstance))
+    yield ctx.shortcuts.register({
+      id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
+      defaults: {
+        'desktop:macos': { code: 'Comma', modifiers: ['primary'] },
+        'desktop:windows': { code: 'Comma', modifiers: ['primary'] },
+        'desktop:linux': { code: 'Comma', modifiers: ['primary'] },
+        'web:macos': { code: 'Comma', modifiers: ['primary', 'alt'] },
+        'web:windows': { code: 'Comma', modifiers: ['primary', 'alt'] },
+      },
+      regions: ['page', 'editable', 'terminal'], modals: ['settings'],
+      resolve: ({ modal }) => {
+        if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
+        return { status: 'handled', run: () => {
+          if (modal === 'settings') closeTopModal(document)
+          else shellInstance.actions.open()
+        } }
+      },
+    })
+    // Drawn from the frame-wide overlay, so it works while the sidebar is hidden.
+    yield ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+      name: 'shell.overlay',
+      id: 'settings-window',
+      // Lowest order: the window draws only portaled surfaces, so this changes nothing on screen;
+      // it keeps the entry ahead of the default-order overlay entries.
+      order: OVERLAY_ORDER,
+      locale: NS,
+      store: shellStore,
+      children: {
+        'settings.frame': { kind: 'single', scope: 'root' },
+        'settings.header': { kind: 'single', scope: 'root' },
+        'settings.action': { kind: 'list', scope: 'root' },
+        'settings.close': { kind: 'single', scope: 'root' },
+        'settings.section': { kind: 'list', scope: 'root' },
+        'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
+        'settings.onboarding': { kind: 'list', scope: 'root' },
+      },
+      inject: windowInjected,
+    }, SettingsWindow))
+    // The status row for a hidden sidebar needs ctx.layout, a service this plugin otherwise ignores.
+    const withLayout = ctx.inject(['layout'], (scope) => {
+      scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay',
+        id: 'settings-sidebar-status',
+        order: OVERLAY_ORDER,
         locale: NS,
-        store: shellStore,
-        children: {
-          'settings.launcher': { kind: 'single', scope: 'root' },
-          'settings.trigger': { kind: 'single', scope: 'root' },
-          'settings.header': { kind: 'single', scope: 'root' },
-          'settings.action': { kind: 'list', scope: 'root' },
-          'settings.close': { kind: 'single', scope: 'root' },
-          'settings.section': { kind: 'list', scope: 'root' },
-          'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
-          'settings.onboarding': { kind: 'list', scope: 'root' },
-        },
-        inject: shellInjected,
-      }, SettingsRoot)
-      return () => { disposeCommand(); disposeSlot() }
-    }))
+        inject: (): HiddenSidebarStatusInjected => ({
+          openDesktopUpdate: () => { desktopUpdate.open() },
+          reconnect: () => { connection.reconnect() },
+          hooks: {
+            sidebarHidden: scope.layout.sidebarHidden,
+            desktopUpdate: desktopUpdate.store,
+            connectionState: connection.state,
+          },
+        }),
+      }, HiddenSidebarStatus)), 'ui-settings-general: hidden-sidebar status')
+    })
+    yield () => { void withLayout.dispose() }
+    yield ctx.slots.inject('sidebar.settings', () => ctx.slots.register({
+      name: 'sidebar.settings',
+      locale: NS,
+      store: shellStore,
+      children: {
+        'settings.launcher': { kind: 'single', scope: 'root' },
+        'settings.trigger': { kind: 'single', scope: 'root' },
+      },
+      inject: shellInjected,
+    }, SettingsRoot))
+  })
 
   ctx.slots.inject('settings.trigger', () =>
     ctx.slots.register({ name: 'settings.trigger', locale: NS }, TriggerContent))

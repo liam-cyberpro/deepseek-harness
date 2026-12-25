@@ -19,8 +19,12 @@ import type { ReactNode } from 'react'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
-import { CENTER_MIN, clampWidth, computeColumns, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT, SIDEBAR_DRAWER_BREAKPOINT } from './columns.ts'
+import {
+  CENTER_MIN, clampWidth, computeColumns, hasDrawer, hasWindowsCaption, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN,
+  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT, SIDEBAR_DRAWER_BREAKPOINT,
+} from './columns.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
+import { sidebarHeld } from './stores.ts'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
 
@@ -168,10 +172,18 @@ export function AppFrame({
   }, [actions])
 
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
-  const windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
-  const drawer = viewport < SIDEBAR_DRAWER_BREAKPOINT && !windowsTitlebar
-  const centeredSidebar = foldedLandscape && viewport >= SIDEBAR_DRAWER_BREAKPOINT
-  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0
+  const windowsTitlebar = hasWindowsCaption()
+  const drawer = hasDrawer(viewport)
+  const centeredPosture = foldedLandscape && viewport >= SIDEBAR_DRAWER_BREAKPOINT
+  // A hideSidebar() hold collapses the column to zero width and keeps the slot
+  // mounted, as the collapsed macOS desktop sidebar does: whatever the occupant
+  // draws on the page body (dialogs, toasts, menus) survives. The column is
+  // inert and out of the accessibility tree. The hold is kept out of the
+  // animation key below, so taking or releasing it never eases the tracks.
+  const sidebarHidden = sidebarHeld(layoutInfo)
+  const centeredSidebar = centeredPosture && !sidebarHidden
+  const sidebarCollapsedByUser = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0
+  const sidebarCollapsed = sidebarCollapsedByUser || sidebarHidden
   const drawerOpen = drawer && !sidebarCollapsed
   // Entering drawer mode from a collapsed rail hides the backing immediately.
   const [sidebarTransition, setSidebarTransition] = useState({ drawer, collapsed: sidebarCollapsed, instant: true })
@@ -185,7 +197,7 @@ export function AppFrame({
   // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
   // the Windows caption row; neither platform keeps an icon rail.
   const darwin = document.documentElement.dataset.platform === 'darwin'
-  const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
+  const collapsedWidth = drawer || darwin || windowsTitlebar || sidebarHidden ? 0 : SIDEBAR_COLLAPSED
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
   // include that space before the occupant's first shown report arrives.
   const normal = computeColumns(
@@ -216,7 +228,7 @@ export function AppFrame({
   // chase the live window edge. The counter restarts the settle window when a
   // re-toggle interrupts a running transition.
   const [animating, setAnimating] = useState(0)
-  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${centeredSidebar}`
+  const trackToggle = `${sidebarCollapsedByUser}:${layoutInfo.rightbarTrack}:${centeredPosture}`
   const previousToggle = useRef(trackToggle)
   const previousViewport = useRef(viewport)
   // Arm the transition before child layout effects measure the new column widths.
@@ -282,8 +294,9 @@ export function AppFrame({
   // The leading seat serves drawers and fully hidden macOS sidebars.
   // Windows native captions keep their controls in the caption row instead.
   // AppFrame.module.css reserves clearance for the seat's rendered controls.
+  // A held sidebar has no reopen controls to seat.
   const leading = useMemo(() => renderSlot('shell.leading', {}), [renderSlot])
-  const leadingMounted = drawer || darwin && sidebarCollapsed
+  const leadingMounted = drawer || (darwin && sidebarCollapsed && !sidebarHidden)
 
   return (
     <div
@@ -296,6 +309,7 @@ export function AppFrame({
           `${cols.sidebar}px minmax(${cols.rightbar === 0 ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${rightbarMax}px)`,
       }}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-hidden={sidebarHidden || undefined}
       data-sidebar-drawer={drawer || undefined}
       data-sidebar-instant={drawer && sidebarCollapsed && sidebarTransition.instant || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
@@ -313,7 +327,8 @@ export function AppFrame({
         onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />}
       <div className={css.sidebarCol}
         style={drawer ? { width: sidebarWidth } : undefined}
-        {...{ inert: drawer && sidebarCollapsed ? '' : undefined }}>
+        aria-hidden={sidebarHidden || undefined}
+        {...{ inert: (drawer && sidebarCollapsed) || sidebarHidden ? '' : undefined }}>
         {sidebar}
       </div>
       <>

@@ -16,7 +16,7 @@ import type { HostObservable, SnapshotSelectorHook } from '@deepseek-ai/dsh-clie
 import type { PanelInfo } from './service.ts'
 import { AppFrame } from './AppFrame.tsx'
 import type { AppFrameInjected } from './AppFrame.tsx'
-import { createLayoutStore } from './stores.ts'
+import { createLayoutStore, sidebarHeld } from './stores.ts'
 import { LayoutController } from './service.ts'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { en, ja, es, fr, de, ru, pt, zh } from './shortcut-locales.ts'
@@ -65,7 +65,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      *
      * The occupant receives the frame's collapsed state, width and drawer mode.
      * Drawer content stays mounted while hidden; other browser columns retain
-     * a compact control rail while collapsed.
+     * a compact control rail while collapsed. While a `ctx.layout.hideSidebar()`
+     * hold is alive and the frame has no drawer, the slot stays mounted at width
+     * 0 with `collapsed: true`, inside an inert, hidden column.
      */
     'sidebar': { kind: 'single'; scope: 'root'; owner: SidebarOwnerProps }
     /**
@@ -185,8 +187,12 @@ export function apply(ctx: ClientContext): void {
       getSnapshot: () => instance.getSnapshot().panelInfo,
       subscribe: listener => instance.subscribe(listener),
     }
+    const sidebarHidden: HostObservable<boolean> = {
+      getSnapshot: () => sidebarHeld(instance.getSnapshot().layoutInfo),
+      subscribe: listener => instance.subscribe(listener),
+    }
     const layout = new LayoutController(instance.actions, id =>
-      ctx.slots.entries('main').some(entry => entry.options.key === id), panelInfo)
+      ctx.slots.entries('main').some(entry => entry.options.key === id), panelInfo, sidebarHidden)
     const disposePanelInfo = ctx.slots.provideRoot({ hooks: { panelInfo: layout.panelInfo } })
     const disposeService = ctx.reflect.provide('layout', layout)
     const disposeRegistration = ctx.slots.register({
@@ -213,7 +219,8 @@ export function apply(ctx: ClientContext): void {
         'web:windows': { code: 'KeyB', modifiers: ['primary', 'alt'] },
       },
       regions: ['page', 'editable'], modals: ['sidebar'],
-      resolve: ({ modal }) => modal !== null && modal !== 'sidebar'
+      // A `hideSidebar()` hold leaves nothing to toggle: the key goes to whoever else wants it.
+      resolve: ({ modal }) => (modal !== null && modal !== 'sidebar') || sidebarHeld(instance.getSnapshot().layoutInfo)
         ? { status: 'pass' }
         : { status: 'handled', run: () => { layout.toggleSidebar() } },
     })

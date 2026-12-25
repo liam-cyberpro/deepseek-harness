@@ -1,0 +1,29 @@
+# The Deus openings on top of a DSH release
+
+Branch `deus/<version>` = the DSH release tag `dsh-v<version>` plus one change: a plugin can hide the left sidebar, open Settings and draw its inside, and fill the session title.
+With no plugin asking, DSH is what the release is. This branch never goes upstream.
+
+## Build and put together
+1. In a clean clone of this branch: `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm exec tsx scripts/build.ts --scope artifacts --profile official`.
+2. Copy the installed version folder, then `deus/overlay.sh CLONE COPY`. It refuses the live folder, and leaves `DEUS-OVERLAY.json` (base version, commit, checksums of the built entry files) in the copy. `deus/overlay.test.sh` checks the refusals that protect the live folder.
+3. Try the copy on another port with its own HOME and DSH_HOME before it becomes the live one.
+
+A new DSH release: put the commit on the new tag, run the tests of the five packages, build, overlay the staged version. A conflict or a failing test stops the upgrade.
+
+## Proof of the build (0.2.2-rc.5)
+The unchanged tag, built this way, gives the installed files: apart from the generated style names and one commit stamp, no client file differs.
+
+## Checked in a browser (25 Dec 2026)
+A throwaway DSH with invented data and the Deus Home plugin, dark and light.
+
+| Feature | Expected | Seen | |
+|---|---|---|---|
+| Hide the sidebar, 1512 px | the page starts at 0 px; released, the sidebar is back at 280 px | as expected | PASS |
+| Connection lost while it is hidden | "Reconnecting" at the bottom left | as expected | PASS |
+| Settings with a plugin's frame, sidebar hidden, 1512 and 390 px | opens; a drop-down's Escape leaves it open; Escape closes it; focus back on the opener; twice | as expected | PASS |
+| Session title from a plugin | stands in the title's place | as expected | PASS |
+| The 8 pages registered in the sidebar, sidebar hidden | each opens | as expected | PASS |
+| No plugin asking, against the release, 1512, 900 and 390 px: a session, the drawer, Settings | the same pixels | only the ages of rows and the text cursor differ | PASS |
+
+Not seen: the desktop app, Windows, the update pill, the DeepSeek sign-in prompt.
+Pictures: folder `deus-column-20261225/shots` of the owner's reports.

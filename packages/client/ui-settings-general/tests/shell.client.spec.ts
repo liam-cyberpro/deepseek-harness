@@ -9,8 +9,10 @@ import { describe, expect, onTestFinished, vi } from 'vitest'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { inject } from '../src/client/index.ts'
-import type { SettingsRootInjected } from '../src/client/shell-contract.ts'
+import type { createSettingsShellStore } from '../src/client/shell-store.ts'
+import type { HiddenSidebarStatusInjected, SettingsRootInjected, SettingsWindowInjected } from '../src/client/shell-contract.ts'
 import { SettingsRoot } from '../src/client/SettingsRoot.tsx'
+import { SettingsWindow } from '../src/client/SettingsWindow.tsx'
 import type { DesktopUpdatePresentation } from '../src/types.ts'
 
 const SELF = '@deepseek-ai/dsh-client-ui-settings-general'
@@ -25,10 +27,28 @@ function injectedOf(c: TestClient): SettingsRootInjected {
   return (entry.inject as () => SettingsRootInjected)()
 }
 
-/** The shell's child declarations (chrome, actions, sections, and onboarding overlays). */
-const CHILD_SPECS = {
+function windowEntry(c: TestClient) {
+  return c.ctx.slots.entries('shell.overlay').filter(entry => entry.options.id === 'settings-window')
+}
+
+function statusEntry(c: TestClient) {
+  return c.ctx.slots.entries('shell.overlay').filter(entry => entry.options.id === 'settings-sidebar-status')
+}
+
+function windowInjectedOf(c: TestClient): SettingsWindowInjected {
+  return (windowEntry(c)[0]!.inject as () => SettingsWindowInjected)()
+}
+
+/** The trigger row's child declarations (owned by the sidebar.settings entry). */
+const ROW_CHILD_SPECS = {
   'settings.launcher': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
+} as const
+const ROW_CHILD_NAMES = Object.keys(ROW_CHILD_SPECS) as Array<keyof typeof ROW_CHILD_SPECS>
+
+/** The window's child declarations (frame, chrome, actions, sections, and onboarding overlays; owned by the overlay entry). */
+const CHILD_SPECS = {
+  'settings.frame': { kind: 'single', scope: 'root' },
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
   'settings.close': { kind: 'single', scope: 'root' },
@@ -82,20 +102,107 @@ describe('ui-settings-general shell', () => {
     expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
-  it('occupies sidebar.settings, declared by ui-sidebar, and declares every child slot', async ({ start }) => {
+  it('occupies sidebar.settings with the trigger row and shell.overlay with the window, each declaring its own child slots', async ({ start }) => {
     const c = await start()
     expect(c.ctx.slots.entries('sidebar.settings').map(entry => entry.component)).toEqual([SettingsRoot])
+    expect(windowEntry(c).map(entry => entry.component)).toEqual([SettingsWindow])
+    for (const name of ROW_CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(ROW_CHILD_SPECS[name])
     for (const name of CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(CHILD_SPECS[name])
   }, COLD_BOOT_TIMEOUT_MS)
 
-  withoutSettingsAccess('leaves sidebar.settings unoccupied while the current Peer may not read the settings description', async ({ start }) => {
+  it('shares one store between the trigger row, the window and the settingsWindow service', async ({ start }) => {
+    const c = await start()
+    const rowStore = c.ctx.slots.entries('sidebar.settings')[0]!.store as ReturnType<typeof createSettingsShellStore>
+    const windowStore = windowEntry(c)[0]!.store as ReturnType<typeof createSettingsShellStore>
+    const instance = rowStore.create()
+    expect(windowStore.create()).toBe(instance)
+    const service = c.ctx.settingsWindow
+    const seen = service.state.getSnapshot()
+    expect(seen).toEqual({ open: false, activeId: undefined })
+    expect(service.state.getSnapshot()).toBe(seen)
+    service.open()
+    expect(instance.getSnapshot()).toMatchObject({ open: true, activeId: undefined })
+    service.open('models')
+    expect(service.state.getSnapshot()).toEqual({ open: true, activeId: 'models' })
+    expect(service.state.getSnapshot()).toBe(service.state.getSnapshot())
+    service.close()
+    expect(instance.getSnapshot()).toMatchObject({ open: false, activeId: undefined })
+    const listener = vi.fn()
+    const off = service.state.subscribe(listener)
+    instance.actions.open()
+    expect(listener).toHaveBeenCalled()
+    off()
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  it('sorts its overlay entries ahead of the default-order entries and gives the status row the shared sources', async ({ start }) => {
+    const c = await start()
+    expect(windowEntry(c)[0]!.options.order).toBe(-100)
+    expect(statusEntry(c)).toHaveLength(1)
+    expect(statusEntry(c)[0]!.options.order).toBe(-100)
+    const overlay = c.ctx.slots.entries('shell.overlay').map(entry => entry.options.id)
+    expect(overlay.indexOf('settings-window')).toBeLessThan(overlay.indexOf('host-release-change'))
+    const injected = (statusEntry(c)[0]!.inject as () => HiddenSidebarStatusInjected)()
+    const row = injectedOf(c)
+    expect(injected.hooks.sidebarHidden).toBe(c.ctx.layout.sidebarHidden)
+    expect(injected.hooks.desktopUpdate).toBe(row.hooks.desktopUpdate)
+    expect(injected.hooks.connectionState).toBe(row.hooks.connectionState)
+    expect(injected.hooks.sidebarHidden.getSnapshot()).toBe(false)
+    const release = c.ctx.layout.hideSidebar()
+    expect(injected.hooks.sidebarHidden.getSnapshot()).toBe(true)
+    release()
+    expect(injected.hooks.sidebarHidden.getSnapshot()).toBe(false)
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  it('does not require ui-layout to load: the service stays when the layout is unloaded', async ({ start }) => {
+    const c = await start()
+    await c.unload('@deepseek-ai/dsh-client-ui-layout')
+    await c.flush()
+    // shell.overlay is declared by ui-layout, so every overlay entry leaves with it; the service does not.
+    expect(statusEntry(c)).toHaveLength(0)
+    c.ctx.settingsWindow.open()
+    expect(c.ctx.settingsWindow.state.getSnapshot().open).toBe(true)
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  it('keeps the window and the service available after the sidebar is unloaded', async ({ start }) => {
+    const c = await start()
+    await c.unload(SIDEBAR)
+    await c.flush()
+    expect(c.ctx.slots.entries('sidebar.settings')).toEqual([])
+    expect(windowEntry(c)).toHaveLength(1)
+    c.ctx.settingsWindow.open('general')
+    expect(c.ctx.settingsWindow.state.getSnapshot()).toEqual({ open: true, activeId: 'general' })
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  withoutSettingsAccess('leaves the trigger row, the window and the service out while the current Peer may not read the settings description', async ({ start }) => {
     const c = await start()
     expect(c.ctx.slots.entries('sidebar.settings')).toEqual([])
+    expect(windowEntry(c)).toEqual([])
+    expect(statusEntry(c)).toEqual([])
+    expect(c.ctx.get('settingsWindow')).toBeUndefined()
+    expect(c.ctx.shortcuts.catalog.getSnapshot().some(row => row.id === 'settings.open')).toBe(false)
+    for (const name of CHILD_NAMES) expect(c.ctx.slots.spec(name)).toBeUndefined()
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  it('reports whether a plugin fills the settings.frame seat, with a stable snapshot', async ({ start }) => {
+    const c = await start()
+    const { frameFilled } = windowInjectedOf(c).hooks
+    expect(frameFilled.getSnapshot()).toBe(false)
+    const listener = vi.fn()
+    const off = frameFilled.subscribe(listener)
+    const dispose = c.ctx.slots.register({ name: 'settings.frame' }, () => null)
+    await Promise.resolve()
+    expect(listener).toHaveBeenCalled()
+    expect(frameFilled.getSnapshot()).toBe(true)
+    expect(frameFilled.getSnapshot()).toBe(frameFilled.getSnapshot())
+    dispose()
+    await Promise.resolve()
+    expect(frameFilled.getSnapshot()).toBe(false)
+    off()
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('projects the section ledger: product sections in order, defaults for bare rows, stable snapshots', async ({ start }) => {
     const c = await start()
-    const { sections } = injectedOf(c).hooks
+    const { sections } = windowInjectedOf(c).hooks
     const product = sections.getSnapshot()
     expect(product.map(row => row.id)).toEqual(PRODUCT_SECTIONS)
     c.ctx.slots.register({ name: 'settings.section', id: 'z', order: 1_000, label: 'Z' } as never, () => null)
@@ -118,7 +225,7 @@ describe('ui-settings-general shell', () => {
 
   it('shows Account first only while signed in and removes it on sign-out', async ({ start }) => {
     const c = await start()
-    const { sections } = injectedOf(c).hooks
+    const { sections } = windowInjectedOf(c).hooks
     await c.mock.streams.opened('account/watch', 1)
     expect(sections.getSnapshot().map(row => row.id)).toEqual(PRODUCT_SECTIONS)
     c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'credential-stored', attempt: null } })
@@ -143,7 +250,7 @@ describe('ui-settings-general shell', () => {
 
   it('projects onboarding entries into stable coordinator order', async ({ start }) => {
     const c = await start()
-    const { onboardingSteps } = injectedOf(c).hooks
+    const { onboardingSteps } = windowInjectedOf(c).hooks
     expect(onboardingSteps.getSnapshot()).toEqual(PRODUCT_ONBOARDING)
     c.ctx.slots.register({ name: 'settings.onboarding', id: 'credential', order: 0 } as never, () => null)
     c.ctx.slots.register({ name: 'settings.onboarding', id: 'welcome', order: -100 } as never, () => null)
@@ -171,6 +278,9 @@ describe('ui-settings-general shell', () => {
     await c.flush()
     expect(c.ctx.slots.entries('sidebar.settings').map(entry => entry.component)).toEqual([SettingsRoot])
     expect(c.ctx.slots.entries('sidebar.settings')[0]).not.toBe(before)
+    for (const name of ROW_CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(ROW_CHILD_SPECS[name])
+    // The window and its seats belong to shell.overlay, not to the sidebar, and stay put.
+    expect(windowEntry(c)).toHaveLength(1)
     for (const name of CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(CHILD_SPECS[name])
   })
 
@@ -179,6 +289,8 @@ describe('ui-settings-general shell', () => {
     await c.unload(SELF)
     await c.flush()
     expect(c.ctx.slots.entries('sidebar.settings')).toHaveLength(0)
-    for (const name of CHILD_NAMES) expect(c.ctx.slots.spec(name)).toBeUndefined()
+    expect(windowEntry(c)).toHaveLength(0)
+    expect(c.ctx.get('settingsWindow')).toBeUndefined()
+    for (const name of [...ROW_CHILD_NAMES, ...CHILD_NAMES]) expect(c.ctx.slots.spec(name)).toBeUndefined()
   })
 })

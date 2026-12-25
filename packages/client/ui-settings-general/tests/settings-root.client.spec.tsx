@@ -9,11 +9,14 @@ import { createSettingsShellStore } from '../src/client/shell-store.ts'
 import { allowAllAccess, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SettingsRootComponentProps } from '../src/client/shell-contract.ts'
+import type { SettingsRootComponentProps, SettingsWindowComponentProps } from '../src/client/shell-contract.ts'
+import { HiddenSidebarStatus, type HiddenSidebarStatusProps } from '../src/client/HiddenSidebarStatus.tsx'
 import { SettingsRoot } from '../src/client/SettingsRoot.tsx'
+import { SettingsWindow } from '../src/client/SettingsWindow.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type { DesktopUpdateView } from '../src/types.ts'
-import { Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { closeTopModal, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SettingsFrameOwnerProps } from '@deepseek-ai/dsh-client-ui-settings/client'
 
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
@@ -46,10 +49,10 @@ const SEAT_CONTENT: Record<string, string> = {
   'settings.close': 'Close',
 }
 
-type AttentionSnapshot = Parameters<Parameters<SettingsRootComponentProps['useSessionStatus']>[0]>[0]
+type AttentionSnapshot = Parameters<Parameters<SettingsWindowComponentProps['useSessionStatus']>[0]>[0]
 type ConnectionSnapshot = Parameters<Parameters<SettingsRootComponentProps['useConnectionState']>[0]>[0]
 const noAttention: AttentionSnapshot = new Map()
-const useSessionStatus: SettingsRootComponentProps['useSessionStatus'] = selector => selector(noAttention)
+const useSessionStatus: SettingsWindowComponentProps['useSessionStatus'] = selector => selector(noAttention)
 
 function mount({
   shortcuts = [],
@@ -68,6 +71,9 @@ function mount({
     { id: 'welcome', order: -100 },
     { id: 'credential', order: 0 },
   ],
+  sidebarHidden = false,
+  row = true,
+  frame,
 }: {
   shortcuts?: readonly ShortcutCatalogEntry[]
   wide?: boolean
@@ -78,6 +84,11 @@ function mount({
   mainView?: boolean
   rows?: Row[]
   steps?: Step[]
+  sidebarHidden?: boolean
+  /** Mount the sidebar trigger row; false leaves only the overlay window, as with a hidden sidebar. */
+  row?: boolean
+  /** Stand-in for a plugin occupying the settings.frame seat. */
+  frame?: (owner: SettingsFrameOwnerProps) => import('react').ReactNode
 } = {}) {
   // Mutable row source standing in for the bound useSections hook; bump()
   // plays a ledger change through the same observable contract.
@@ -87,10 +98,11 @@ function mount({
   const connectionListeners = new Set<() => void>()
   const reconnect = vi.fn()
   const renderSlot = vi.fn(
-    ((key: string, _owner: unknown, opts?: { only?: string; fallback?: import('react').ReactNode }) => {
+    ((key: string, owner?: unknown, opts?: { only?: string; fallback?: import('react').ReactNode }) => {
       if (key === 'settings.section') return <div data-testid={`section-${opts?.only ?? 'all'}`} />
+      if (key === 'settings.frame' && frame !== undefined) return frame(owner as SettingsFrameOwnerProps)
       return SEAT_CONTENT[key] ?? opts?.fallback
-    }) as SettingsRootComponentProps['renderSlot'],
+    }),
   )
   const activeId = SessionId('active-session')
   const sessions: SessionListState = {
@@ -109,21 +121,19 @@ function mount({
   }
   const unusedHook = (() => { throw new Error('unused by SettingsRoot') }) as never
   const shell = createSettingsShellStore().create()
-  const props: SettingsRootComponentProps = {
+  const common = {
     useStore: bindSnapshotSelector(shell), actions: shell.actions,
-    useShortcuts: select => select(shortcuts),
-    useSessions: select => select(sessions),
+    useSessions: (select: Parameters<SettingsWindowComponentProps['useSessions']>[0]) => select(sessions),
     useSessionStatus,
     usePanelInfo, useSessionRetainInfo: () => undefined, useResource,
     useWorkspaces: unusedHook,
     ...allowAllAccess,
     useContextMenu: contextMenuHook(),
-    wide,
     reconnect,
     openDesktopUpdate: () => {},
-    useDesktopUpdate: select => select(desktopUpdate),
+    useDesktopUpdate: (select: Parameters<HiddenSidebarStatusProps['useDesktopUpdate']>[0]) => select(desktopUpdate),
     t: makeTranslate(dictionary),
-    useConnectionState: (select) => {
+    useConnectionState: ((select: (state: ConnectionSnapshot) => unknown) => {
       const [, force] = useState(0)
       useEffect(() => {
         const listener = () => { force(n => n + 1) }
@@ -131,8 +141,22 @@ function mount({
         return () => { connectionListeners.delete(listener) }
       }, [])
       return select(currentConnectionState)
-    },
+    }) as HiddenSidebarStatusProps['useConnectionState'],
+    renderSlot: renderSlot as never,
+  }
+  const rootProps = (): SettingsRootComponentProps => ({
+    ...common,
+    useShortcuts: select => select(shortcuts),
+    wide,
+  }) as SettingsRootComponentProps
+  const statusProps = (): HiddenSidebarStatusProps => ({
+    ...common,
+    useSidebarHidden: select => select(sidebarHidden),
+  }) as HiddenSidebarStatusProps
+  const windowProps = (): SettingsWindowComponentProps => ({
+    ...common,
     useOnboardingSteps: select => select(steps),
+    useFrameFilled: select => select(frame !== undefined),
     useSections: (select) => {
       const [, force] = useState(0)
       useEffect(() => {
@@ -142,9 +166,13 @@ function mount({
       }, [])
       return select(current)
     },
-    renderSlot,
-  }
-  const view = render(<SettingsRoot {...props} />)
+  }) as SettingsWindowComponentProps
+  const tree = () => <>
+    {row && <SettingsRoot {...rootProps()} />}
+    <SettingsWindow {...windowProps()} />
+    <HiddenSidebarStatus {...statusProps()} />
+  </>
+  const view = render(tree())
   const bump = (next: Row[]) => {
     act(() => {
       current = next
@@ -159,20 +187,27 @@ function mount({
   }
   const setDesktopUpdate = (next: DesktopUpdateView) => {
     desktopUpdate = next
-    view.rerender(<SettingsRoot {...props} />)
+    view.rerender(tree())
   }
   const setShortcuts = (next: readonly ShortcutCatalogEntry[]) => {
     shortcuts = next
-    view.rerender(<SettingsRoot {...props} />)
+    view.rerender(tree())
   }
   /** Turn the mounted Session blank, which is what makes an onboarding step appear. */
   const setOnboardingActive = (next: boolean) => {
     const session = sessions.byId[activeId]
     if (session === undefined) throw new Error('expected the mounted Session')
     act(() => { sessions.byId[activeId] = { ...session, blank: next } })
-    view.rerender(<SettingsRoot {...props} />)
+    view.rerender(tree())
   }
-  return { view, renderSlot, bump, listeners, reconnect, setConnectionState, setDesktopUpdate, setShortcuts, setOnboardingActive }
+  const setSidebarHidden = (next: boolean) => {
+    sidebarHidden = next
+    view.rerender(tree())
+  }
+  return {
+    view, shell, renderSlot, bump, setSidebarHidden, listeners, reconnect, setConnectionState, setDesktopUpdate,
+    setShortcuts, setOnboardingActive,
+  }
 }
 
 function openPanel() {
@@ -551,4 +586,188 @@ it('passes current Settings key labels to the launcher and removes them when unb
 
   setShortcuts([{ ...row, keys: [], aria: undefined, binding: null, modified: true }])
   expect(launcher()).not.toHaveProperty('settingsShortcut')
+})
+
+describe('Settings window in the overlay', () => {
+  const generalRow = { id: 'general', order: 0, label: 'General' }
+
+  it('opens and closes through the shared store without the sidebar trigger row', () => {
+    const { shell } = mount({ row: false })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => { shell.actions.openSection('models') })
+    expect(screen.getByRole('dialog', { name: 'Settings Title' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Models' }).getAttribute('aria-current')).toBe('true')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(shell.getSnapshot()).toMatchObject({ open: false, activeId: undefined })
+  })
+
+  it('draws the default panel through the frame seat fallback and nothing while closed', () => {
+    const { renderSlot, shell } = mount({ rows: [generalRow] })
+    expect(renderSlot.mock.calls.some(call => call[0] === 'settings.frame')).toBe(false)
+    act(() => { shell.actions.open() })
+    const call = renderSlot.mock.calls.find(entry => entry[0] === 'settings.frame')!
+    expect(call[2]).toHaveProperty('fallback')
+    expect(screen.getByRole('dialog', { name: 'Settings Title' })).toBeTruthy()
+  })
+
+  it('keeps the default content directly inside the dialog element, exactly as before', () => {
+    mount({ rows: [generalRow, { id: 'models', order: 10, label: 'Models' }] })
+    openPanel()
+    const dialog = screen.getByRole('dialog', { name: 'Settings Title' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.getAttribute('data-shortcut-modal')).toBe('settings')
+    expect(dialog.getAttribute('tabindex')).toBe('-1')
+    // Title, navigation, header and options are the dialog's only children.
+    expect([...dialog.children].map(child => child.tagName)).toEqual(['DIV', 'NAV', 'DIV', 'DIV'])
+    expect(dialog.children[0]!.id).toBe(dialog.getAttribute('aria-labelledby'))
+    expect(dialog.parentElement?.parentElement).toBe(document.body)
+  })
+
+  describe('with a plugin filling settings.frame', () => {
+    let owner: SettingsFrameOwnerProps | undefined
+    function PluginFrame({ value }: { value: SettingsFrameOwnerProps }) {
+      const [menuOpen, setMenuOpen] = useState(false)
+      owner = value
+      return <div data-testid="custom-frame">
+        <h2 id={value.titleId}>Plugin settings</h2>
+        <button type="button" data-modal-autofocus onClick={() => { setMenuOpen(true) }}>Options</button>
+        <Menu open={menuOpen} portal onClose={() => { setMenuOpen(false) }} anchor={<span>Menu anchor</span>}
+          items={[{ id: 'copy', label: 'Copy' }]} />
+        {value.renderSection(value.activeId ?? '')}
+      </div>
+    }
+    const frame = (value: SettingsFrameOwnerProps) => <PluginFrame value={value} />
+    const rows = [generalRow, { id: 'models', order: 10, label: 'Models' }]
+
+    it('keeps the dialog element and gives the plugin only its inside', () => {
+      mount({ rows })
+      const defaultClass = (openPanel(), screen.getByRole('dialog').className)
+      cleanup()
+      mount({ rows, frame })
+      openPanel()
+      const dialog = screen.getByRole('dialog', { name: 'Plugin settings' })
+      expect(dialog.getAttribute('aria-modal')).toBe('true')
+      expect(dialog.getAttribute('data-shortcut-modal')).toBe('settings')
+      expect(dialog.getAttribute('tabindex')).toBe('-1')
+      expect(dialog.getAttribute('aria-labelledby')).toBe(owner?.titleId)
+      expect(dialog.parentElement?.parentElement).toBe(document.body)
+      // No DSH panel styling: a different class, and none of the default seats.
+      expect(dialog.className).not.toBe(defaultClass)
+      expect([...dialog.children].map(child => child.getAttribute('data-testid'))).toEqual(['custom-frame'])
+      expect(screen.queryByRole('navigation')).toBeNull()
+    })
+
+    it('hands the frame the rows, the resolved section and working callbacks', () => {
+      const { shell } = mount({ rows, frame })
+      act(() => { shell.actions.openSection('gone') })
+      expect(owner?.rows.map(row => row.id)).toEqual(['general', 'models'])
+      expect(owner?.activeId).toBe('general')
+      expect(screen.getByTestId('section-general')).toBeTruthy()
+      act(() => { owner?.onSelect('models') })
+      expect(owner?.activeId).toBe('models')
+      expect(screen.getByTestId('section-models')).toBeTruthy()
+      act(() => { owner?.onClose() })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(shell.getSnapshot()).toMatchObject({ open: false, activeId: undefined })
+    })
+
+    it('takes initial focus on its marked control and returns focus to the trigger on close', async () => {
+      mount({ rows, frame })
+      const trigger = openPanel()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Options' }))
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      await vi.waitFor(() => { expect(document.activeElement).toBe(trigger) })
+    })
+
+    it('lets a nested menu take Escape first, then Escape closes the window', () => {
+      mount({ rows, frame })
+      openPanel()
+      fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+      expect(screen.getByRole('menu')).toBeTruthy()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(screen.getByRole('dialog', { name: 'Plugin settings' })).toBeTruthy()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('closes from the settings.open command path and from a backdrop click', () => {
+      const { shell } = mount({ rows, frame })
+      act(() => { shell.actions.open() })
+      act(() => { closeTopModal(document) })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      act(() => { shell.actions.open() })
+      fireEvent.click(screen.getByRole('dialog').parentElement!.firstElementChild!)
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+  })
+
+  it('reopens an onboarding editor requested by the launcher and clears the request on completion', () => {
+    const { renderSlot, shell } = mount({ onboardingActive: false, row: true })
+    act(() => { shell.actions.open() })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    const launcher = renderSlot.mock.calls.find(call => call[0] === 'settings.launcher')!
+    act(() => { (launcher[1] as { openOnboarding: (id: string) => void }).openOnboarding('credential') })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(shell.getSnapshot().requestedOnboarding).toBe('credential')
+    const call = renderSlot.mock.calls.filter(entry => entry[0] === 'settings.onboarding').at(-1)!
+    act(() => { (call[1] as { complete: () => void }).complete() })
+    expect(shell.getSnapshot().requestedOnboarding).toBeUndefined()
+  })
+})
+
+describe('Hidden sidebar status row', () => {
+  const status = () => document.querySelector('[data-settings-status]')
+
+  it('draws nothing while the sidebar is shown, so the trigger row keeps the only pill', () => {
+    mount({ connectionState: 'disconnected' })
+    expect(status()).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Disconnected, reconnect now' })).toHaveLength(1)
+  })
+
+  it('stays empty while hidden and quiet', () => {
+    mount({ sidebarHidden: true, row: false })
+    expect(status()).not.toBeNull()
+    expect(status()?.querySelector('button, [role="status"]')).toBeNull()
+  })
+
+  it('shows the lost-connection pill with its reconnect action once the sidebar row is gone', () => {
+    const { reconnect } = mount({ connectionState: 'disconnected', sidebarHidden: true, row: false })
+    expect(screen.getAllByRole('button', { name: 'Disconnected, reconnect now' })).toHaveLength(1)
+    fireEvent.click(status()!.querySelector('button')!)
+    expect(reconnect).toHaveBeenCalledOnce()
+  })
+
+  it('is never on screen twice: a collapsed trigger row draws no pill beside it', () => {
+    mount({ connectionState: 'disconnected', sidebarHidden: true, wide: false })
+    expect(screen.getAllByRole('button', { name: 'Disconnected, reconnect now' })).toHaveLength(1)
+    expect(status()?.querySelectorAll('button')).toHaveLength(1)
+  })
+
+  it('appears and disappears with the hidden-sidebar fact', () => {
+    const { setSidebarHidden } = mount()
+    expect(status()).toBeNull()
+    setSidebarHidden(true)
+    expect(status()).not.toBeNull()
+    setSidebarHidden(false)
+    expect(status()).toBeNull()
+  })
+
+  it('shows a failed desktop update notice and yields to the connection pill', () => {
+    const { setDesktopUpdate, setConnectionState } = mount({ sidebarHidden: true, row: false })
+    setDesktopUpdate({ failed: true, opening: false })
+    expect(status()?.querySelectorAll('button')).toHaveLength(1)
+    setConnectionState('disconnected')
+    expect(status()?.querySelectorAll('button')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Disconnected, reconnect now' })).toBeTruthy()
+  })
+
+  it('shows installation instead of the reconnect pill while an update installs', () => {
+    mount({ sidebarHidden: true, row: false, connectionState: 'connecting',
+      desktopUpdate: { failed: false, opening: false, presentation: { phase: 'installing', version: '1.0.1' } } })
+    expect(screen.queryByRole('button', { name: /Reconnecting/ })).toBeNull()
+    expect(status()?.querySelectorAll('button')).toHaveLength(1)
+  })
 })

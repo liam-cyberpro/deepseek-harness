@@ -443,6 +443,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     name: 'conversation.session.header',
     locale: NS,
     children: {
+      'conversation.session.header.title': { kind: 'single', scope: 'session', inline: true },
       'conversation.session.header.lineage': { kind: 'single', scope: 'session' },
       'conversation.session.header.actions': { kind: 'list', scope: 'session' },
       'conversation.session.header.utilities': { kind: 'list', scope: 'session' },

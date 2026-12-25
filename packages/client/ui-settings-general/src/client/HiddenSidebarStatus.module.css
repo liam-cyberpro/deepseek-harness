@@ -1,0 +1,11 @@
+/* Bottom-left status row for a hidden sidebar. It paints nothing of its own, so
+   an empty row takes no space; each part draws its own pill. */
+.row {
+  position: absolute;
+  inset-inline-start: 12px;
+  inset-block-end: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+}

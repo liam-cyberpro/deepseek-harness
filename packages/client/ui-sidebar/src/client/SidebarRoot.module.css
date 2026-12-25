@@ -91,7 +91,9 @@
   display: none;
 }
 
-:global(html[data-windows-titlebar]:has([data-sidebar-collapsed='true'])) {
+/* The caption row's menu starts after the buttons the collapsed sidebar draws there. A sidebar
+   hidden by ctx.layout.hideSidebar() (data-sidebar-hidden on the frame) draws none. */
+:global(html[data-windows-titlebar]:has([data-sidebar-collapsed='true']:not([data-sidebar-hidden]))) {
   --dsh-windows-menu-start: 84px;
 }
 

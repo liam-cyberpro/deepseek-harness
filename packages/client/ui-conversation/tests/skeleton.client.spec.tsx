@@ -32,7 +32,8 @@ import { InputBar } from '../src/client/skeleton/InputBar.tsx'
 import type { InputBarProps } from '../src/client/skeleton/InputBar.tsx'
 import type {
   ComposerBarOwnerProps, ConversationContentInputProps, ConversationContentProps,
-  ConversationHeaderLineageOwnerProps, ConversationSessionHeaderSlotProps, ConversationSessionSlotProps, ConversationSlotProps,
+  ConversationHeaderLineageOwnerProps, ConversationSessionHeaderSlotProps, ConversationSessionTitleOwnerProps,
+  ConversationSessionSlotProps, ConversationSlotProps,
   ConversationViewActionsOwnerProps, ConversationViewsProps, HeroFrameOwnerProps,
 } from '../src/client/contract/slots.ts'
 import type { ViewTab } from '../src/client/contract/views.ts'
@@ -148,6 +149,8 @@ function mount(
     entryActions?: boolean
     /** Isolate header capability checks from the composer's required layout observers. */
     headerOnly?: boolean
+    /** Stand-in for a plugin occupying `conversation.session.header.title`. */
+    titleOccupant?: (owner: ConversationSessionTitleOwnerProps) => ReactNode
   } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : SID
@@ -194,6 +197,7 @@ function mount(
   const slotCalls: string[] = []
   const headerFactory = vi.fn<ConversationSessionHeaderSlotProps['renderFactorySlot']>(() => null)
   const lineageOwners: ConversationHeaderLineageOwnerProps[] = []
+  const titleOwners: ConversationSessionTitleOwnerProps[] = []
   const viewTabs = options.viewTabs ?? [
     { id: 'chat', label: 'Chat' },
     { id: 'trajectory', label: 'Trajectory' },
@@ -219,6 +223,10 @@ function mount(
     if (key === 'conversation.session.header.views.actions') {
       actionsOwner = owner as ConversationViewActionsOwnerProps
       return <button type="button" role="menuitem" onClick={actionsOwner.onDismiss}>Header view action</button>
+    }
+    if (key === 'conversation.session.header.title') {
+      titleOwners.push(owner as ConversationSessionTitleOwnerProps)
+      return options.titleOccupant?.(owner as ConversationSessionTitleOwnerProps) ?? opts?.fallback ?? null
     }
     if (key === 'conversation.session.header.lineage') {
       lineageOwners.push(owner as ConversationHeaderLineageOwnerProps)
@@ -409,7 +417,8 @@ function mount(
   const props: ConversationSlotProps = { ...runtimeProps, renderSlot, renderFactorySlot }
   const view = render(<ConversationMainPanel {...props} />)
   return {
-    view, store, wiring, sink, retargetWorkspace, session, conversation, slotCalls, headerFactory, lineageOwners, seatOwners, open,
+    view, store, wiring, sink, retargetWorkspace, session, conversation, slotCalls, headerFactory, lineageOwners, titleOwners,
+    seatOwners, open,
     pickerOwner: () => pickerOwner,
     frameOwner: () => frameOwners.at(-1),
     setPinned,
@@ -516,6 +525,31 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.queryByRole('button', { name: 'Child' })).toBeNull()
     expect(b.view.getByText('Child').tagName).toBe('SPAN')
     expect(b.view.queryByText('Root')).toBeNull()
+  })
+
+  it('draws the plain current title through the title seat when no plugin fills it', () => {
+    const b = mount(sessionSnapshotOf())
+    expect(b.titleOwners.at(-1)).toEqual({ title: 'Child' })
+    const title = b.view.getByText('Child')
+    expect(title.tagName).toBe('SPAN')
+    expect(b.view.queryByRole('button', { name: 'Child' })).toBeNull()
+  })
+
+  it('lets a plugin replace the current title while ancestors, lineage and tabs stay as they are', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, {
+      summaryOrigin: 'subagent',
+      nestedSubagent: true,
+      titleOccupant: owner => <em data-testid="custom-title">{owner.title}!</em>,
+    })
+    expect(b.view.getByTestId('custom-title').textContent).toBe('Child!')
+    expect(b.view.queryByText('Child')).toBeNull()
+    expect(b.titleOwners.every(owner => owner.title === 'Child')).toBe(true)
+    // Only the current crumb is a title seat; ancestors remain navigation buttons.
+    fireEvent.click(b.view.getByRole('button', { name: 'Parent' }))
+    expect(b.open).toHaveBeenCalledWith(sid('parent'))
+    expect(b.view.getByRole('button', { name: 'Root' })).toBeTruthy()
+    expect(b.lineageOwners.at(-1)?.lineageSessionId).toBe(SID)
+    expect(b.view.getByRole('tab', { name: 'Chat' })).toBeTruthy()
   })
 
   it('shows hierarchy only for subagents and opens their ordinary owner', () => {

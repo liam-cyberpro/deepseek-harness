@@ -9,6 +9,7 @@
  * ui-settings-general too.
  */
 
+import type { ReactNode } from 'react'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -16,6 +17,33 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /** Optional sidebar account launcher; opens the shell-owned settings panel. */
     'settings.launcher': { kind: 'single'; scope: 'root'; owner: SettingsLauncherOwnerProps }
 
+    /**
+     * Optional replacement for what the Settings window shows inside its
+     * dialog: the heading, section navigation and content column. The window is
+     * drawn from `shell.overlay` and renders this seat only while it is open;
+     * when no registrant fills it, the shell draws its own panel content
+     * (default = the built-in panel, same DOM and styles).
+     *
+     * The shell owns the window and the frame does not repeat any of it: the
+     * body portal, the backdrop and outside-click close, the dialog element
+     * (`role="dialog"`, `aria-modal`, `aria-labelledby`, `data-shortcut-modal="settings"`,
+     * `tabIndex={-1}`), the modal layer (Escape, Tab, initial focus, focus
+     * return, nested-menu order) and the `settings.open` command that closes it.
+     * A frame therefore handles no keys and no focus. For a replacement the
+     * dialog element carries no panel styling beyond centering and a maximum
+     * size of the viewport, so the frame styles its own inside.
+     * - Heading: put `id={titleId}` on the heading element; the dialog is named
+     *   by it.
+     * - Initial focus: mark a control `data-modal-autofocus` to receive it;
+     *   otherwise the first focusable element does.
+     * - Closing: any close control calls `onClose`; the shell then clears the
+     *   selected section.
+     * - Not provided: the header, action, close and section-icon seats are
+     *   rendered only by the default panel; sections come through
+     *   `renderSection`. Onboarding steps are drawn beside the dialog, with or
+     *   without a frame.
+     */
+    'settings.frame': { kind: 'single'; scope: 'root'; owner: SettingsFrameOwnerProps }
     /**
      * The sidebar-foot trigger row content: icon + label, supplied as slot
      * content (the accessible name comes from the content — rail state
@@ -116,6 +144,38 @@ export interface SettingsPluginsTabOwnerProps {
 export interface SettingsTriggerOwnerProps {
   /** Whether the sidebar renders wide content (false = 56px rail, icon only). */
   wide: boolean
+}
+
+/** One navigation row of the Settings window, projected from a `settings.section` registration. */
+export interface SettingsFrameRow {
+  /** Section id; the `id` of its `settings.section` registration. */
+  readonly id: string
+  /** Navigation position; lower first. */
+  readonly order: number
+  /** Localized navigation label. */
+  readonly label: string
+}
+
+/** Owner share of a Settings window frame, supplied while the window is open. */
+export interface SettingsFrameOwnerProps {
+  /** Navigation rows in display order. */
+  rows: readonly SettingsFrameRow[]
+  /** Selected section id, already resolved to the first row when the requested one is gone; absent with no rows. */
+  activeId: string | undefined
+  /** @param id - section to select. */
+  onSelect: (id: string) => void
+  /** Close the window; the shell clears the selected section. */
+  onClose: () => void
+  /** Id the frame's heading element must carry; the dialog's `aria-labelledby` points at it. */
+  titleId: string
+  /**
+   * Returns a React node because only the shell can render a section: the
+   * `settings.section` slot can be declared once, by the window entry, so a
+   * replacement frame cannot declare and render it itself.
+   * @param id - section to draw, normally `activeId`.
+   * @returns that section's content, rendered by the shell's `settings.section` seat.
+   */
+  renderSection: (id: string) => ReactNode
 }
 
 /** Owner share of the header title seat (the shell supplies nothing). */

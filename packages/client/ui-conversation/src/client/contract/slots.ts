@@ -244,6 +244,21 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
         hideChrome: boolean
       }
     }
+    /**
+     * Optional replacement for the current Session's title text in the header
+     * breadcrumb: the last crumb, drawn inside `conversation.session.header`.
+     * The built-in plain title is the default when no plugin fills the seat.
+     * The Session id arrives as the standard `sessionId` prop. Ancestor
+     * crumbs (navigation buttons), the rename and action seats, the lineage
+     * seat and the View tabs are not affected. The title area clips overflow,
+     * so overlays must portal.
+     */
+    'conversation.session.header.title': {
+      kind: 'single'
+      scope: 'session'
+      inline: true
+      owner: ConversationSessionTitleOwnerProps
+    }
     /** Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow. */
     'conversation.session.header.lineage': {
       kind: 'single'
@@ -433,6 +448,12 @@ export interface ConversationHeaderCornerOwnerProps {
 export interface ConversationHeaderLeadingOwnerProps {
   /** Marker field: the occupant receives no owner-specific values. */
   children?: never
+}
+
+/** Owner share of the current Session's title seat. */
+export interface ConversationSessionTitleOwnerProps {
+  /** The Session's display title, as the default title element shows it. */
+  title: string
 }
 
 /** Plain breadcrumb data handed to the optional lineage renderer. */
@@ -723,7 +744,8 @@ export type ConversationSessionHeaderSlotProps =
   PropsRuntime<'conversation.session.header'>
   & PropsRenderFactories
   & PropsRenderSlots<
-    'conversation.session.header.lineage'
+    'conversation.session.header.title'
+    | 'conversation.session.header.lineage'
     | 'conversation.session.header.actions'
     | 'conversation.session.header.utilities'
     | 'conversation.session.header.corner'

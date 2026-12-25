@@ -31,6 +31,26 @@ export const RIGHTBAR_MAX_RATIO = 0.7
 export const RIGHTBAR_DEFAULT_RATIO = 0.45
 
 /**
+ * Whether the frame is in Windows caption mode (the desktop preload sets
+ * `data-windows-titlebar`), where the sidebar never becomes a drawer.
+ * @returns true under a Windows native caption.
+ */
+export function hasWindowsCaption(): boolean {
+  return document.documentElement.hasAttribute('data-windows-titlebar')
+}
+
+/**
+ * Whether the sidebar is a modal drawer at this frame width: below the drawer
+ * breakpoint, without a Windows caption. The one condition AppFrame, the layout
+ * store, the toggle command and `ctx.layout.sidebarHidden` share.
+ * @param viewport - frame width in px.
+ * @returns true while the narrow drawer layout applies.
+ */
+export function hasDrawer(viewport: number): boolean {
+  return viewport < SIDEBAR_DRAWER_BREAKPOINT && !hasWindowsCaption()
+}
+
+/**
  * Clamp a panel width into its contract range.
  * @param px - requested width.
  * @param min - range lower bound.

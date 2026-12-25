@@ -117,6 +117,66 @@ describe('ui-layout client apply', () => {
     expect(width()).toBe(280)
   })
 
+  it('hands the toggle key on while ctx.layout.hideSidebar() is held and takes it back on release', async () => {
+    const { ctx, slots } = await bench()
+    const shortcuts = ctx.get('shortcuts')
+    if (shortcuts === undefined) throw new Error('shortcuts service is unavailable')
+    const register = vi.spyOn(shortcuts, 'register')
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const command = register.mock.calls.find(([entry]) => entry.id === 'sidebar.left.toggle')?.[0]
+    if (command === undefined) throw new Error('sidebar shortcut was not registered')
+    const registry = new ShortcutRegistry('desktop', 'macos')
+    registry.register(command)
+    const handle = slots.entries('root')[0]!.store as ReturnType<typeof createLayoutStore>
+    const layoutInfo = () => handle.create().getSnapshot().layoutInfo
+    const layout = ctx.get('layout') as LayoutController
+    const gesture = { code: 'KeyB', meta: true, control: false, alt: false, shift: false,
+      repeat: false, composing: false, defaultPrevented: false }
+    const context = { region: 'editable' as const, target: null, modal: null }
+    expect(layout.sidebarHidden.getSnapshot()).toBe(false)
+    const hiddenChanges = vi.fn()
+    const stopListening = layout.sidebarHidden.subscribe(hiddenChanges)
+    const releaseA = layout.hideSidebar()
+    const releaseB = layout.hideSidebar()
+    expect(layoutInfo().sidebarHolds).toBe(2)
+    expect(layout.sidebarHidden.getSnapshot()).toBe(true)
+    expect(hiddenChanges).toHaveBeenCalled()
+    expect(registry.dispatch(gesture, context, vi.fn()).status).toBe('pass')
+    releaseA()
+    releaseA()
+    expect(layoutInfo().sidebarHolds).toBe(1)
+    expect(registry.dispatch(gesture, context, vi.fn()).status).toBe('pass')
+    releaseB()
+    stopListening()
+    expect(layoutInfo().sidebarHolds).toBe(0)
+    expect(layout.sidebarHidden.getSnapshot()).toBe(false)
+    expect(registry.dispatch(gesture, context, vi.fn()).status).toBe('handled')
+    expect(layoutInfo().sidebar).toBe(0)
+  })
+
+  it('drops a hold taken through ctx.effect when its holder plugin is disposed', async () => {
+    const { ctx, slots } = await bench()
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const layoutInfo = () => (slots.entries('root')[0]!.store as ReturnType<typeof createLayoutStore>).create().getSnapshot().layoutInfo
+    const holder = ctx.plugin({
+      inject: ['layout'],
+      apply: (c) => { c.effect(() => c.layout.hideSidebar(), 'test: hide the sidebar') },
+    })
+    await holder.await()
+    expect(layoutInfo().sidebarHolds).toBe(1)
+    await holder.dispose()
+    expect(layoutInfo().sidebarHolds).toBe(0)
+  })
+
+  it('accepts a release that arrives after ui-layout itself was disposed', async () => {
+    const { ctx } = await bench()
+    const fiber = ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    const release = (ctx.get('layout') as LayoutController).hideSidebar()
+    await fiber.dispose()
+    expect(() => { release(); release() }).not.toThrow()
+  })
+
   it('shares a pre-created instance between service actions, root rendering, and panelInfo', async () => {
     const { ctx, slots, rendererHost } = await bench()
     const fiber = ctx.plugin({ inject: [...inject], apply })

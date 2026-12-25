@@ -29,6 +29,12 @@ export interface ILayout {
   /** Selected central panel from the same root store used by `usePanelInfo`. */
   readonly panelInfo: HostObservable<PanelInfo>
   /**
+   * Whether a `hideSidebar()` hold currently hides the sidebar column: true
+   * while a hold is alive and the frame has no drawer. Lets a plugin that
+   * normally draws in the sidebar draw elsewhere meanwhile.
+   */
+  readonly sidebarHidden: HostObservable<boolean>
+  /**
    * Select a global central panel without changing the current Session.
    * @param panelId - registered main key, or null to show the Conversation.
    * @throws if the selected main key is not registered; preserves the current selection.
@@ -41,6 +47,19 @@ export interface ILayout {
   beginNavigation(): AbortSignal
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void
+  /**
+   * Hide the left sidebar column while the returned release is not called.
+   * The `sidebar` slot stays mounted at width 0 (`collapsed: true`) in an inert,
+   * hidden column, so what its occupant draws on the page body keeps working.
+   * Holds are counted: the sidebar returns when the last one is released. A
+   * hold needs no reopen path, so the toggle command and key pass through
+   * unhandled while it lasts. The saved sidebar width survives. A drawer
+   * (frames below 768px without a Windows caption) is unchanged; a hold taken
+   * while one applies takes effect once the frame has none. A hold outlives its taker unless the taker ties it to
+   * its own lifetime: `ctx.effect(() => ctx.layout.hideSidebar(), 'label')`.
+   * @returns release function; calling it again has no effect.
+   */
+  hideSidebar(): () => void
   /**
    * Report the right panel's presentation without changing its expanded state.
    * @param track - whether the normal panel width reserves a grid track,
@@ -61,11 +80,13 @@ export class LayoutController implements ILayout {
    * @param panels - actions of the instance shared with the root entry.
    * @param hasMainPanel - checks the live main-slot registry for a panel id.
    * @param panelInfo - root store's shared central-panel selection source.
+   * @param sidebarHidden - root store's sidebar-hold source.
    */
   constructor(
     private readonly panels: PanelActions,
     private readonly hasMainPanel: (id: MainPanelId) => boolean,
     readonly panelInfo: HostObservable<PanelInfo>,
+    readonly sidebarHidden: HostObservable<boolean>,
   ) {}
 
   /** Select a global panel or return to the Conversation. */
@@ -92,6 +113,17 @@ export class LayoutController implements ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void {
     this.panels.toggleSidebar()
+  }
+
+  /** Take one sidebar hold; the returned release gives that hold back once. */
+  hideSidebar(): () => void {
+    this.panels.holdSidebar()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.panels.releaseSidebar()
+    }
   }
 
   /** Report the right panel's track and fullscreen presentation. */

@@ -70,6 +70,8 @@ Web 与桌面端的通用设置底部显示当前发布版本，使用构建注�
 
 外壳声明 settings.launcher，供账号功能提供侧边栏菜单，并以设置按钮作为回退。入口接收 settingsOpen，其 false→true 边沿代表一次进入设置页，因此注册方在每次进入时执行一次，而不是在同一次打开中的每次重渲染执行。关闭对话框后，焦点返回当前入口。侧栏展开时，回退按钮采用导航行的紧凑图文对齐及内缩悬停底色。贡献入口自行拥有内缩；外壳保持行宽占满可用空间，状态指示器的尾侧边缘不随账号状态移动。折叠轨道保留居中的 36 × 36 px 控件。 入口可以向 openSettings 传入分区 ID，直接打开对应分区；未传 ID 时使用默认分区。
 
+`ctx.settingsWindow` 无需侧边栏即可打开和关闭「设置」窗口：`open(sectionId?)`、`close()`，以及 `state`——`{ open, activeId }` 的可观察对象，其快照对象在二者变化之前保持不变。插件调用 `ctx.settingsWindow.open('models')`。该服务、窗口（`shell.overlay` 条目 `settings-window`，同时绘制引导步骤）与 `settings.open` 命令在当前 Peer 可读取设置描述时一并注册；没有该权限则三者都不存在。触发行仍留在侧边栏。`ctx.layout.hideSidebar()` 占用使侧边栏保持挂载但不可见且 inert，因此该行的 `settings.launcher` 贡献继续运行，其绘制在页面 body 上的内容（登录与退出对话框、提示、菜单）照常出现。侧边栏隐藏期间，独立的 `shell.overlay` 条目 `settings-sidebar-status` 在框架左下角绘制该行的连接恢复提示与桌面更新指示，各自仅在有内容可显示时出现；它仅在 `ctx.layout` 存在时注册。设置相关的覆盖层条目使用 order -100，排在默认 order 的条目之前，使状态提示绘制在桌面引导等界面之下。对话框（portal、背景遮罩、负责 Escape、Tab、初始焦点与焦点返回的 `useModalLayer`、inert 顺序）始终属于本包。其内容为单一席位 `settings.frame`，无插件占用时回退到默认面板；插件 frame 只绘制内部，不处理按键与焦点。
+
 <details>
 <summary>实现细节——点击展开</summary>
 

@@ -185,6 +185,24 @@
   --dsh-frame-leading-clearance: 84px;
 }
 
+/* A hideSidebar() hold keeps the sidebar slot mounted at zero width. Hiding the
+   column's visibility also covers fixed-position controls its occupant draws
+   outside the column (the Windows caption row); portaled dialogs are unaffected. */
+.frame[data-sidebar-hidden] .sidebarCol {
+  visibility: hidden;
+}
+
+/* A hideSidebar() hold does not mount the shell.leading seat, so the band shrinks to
+   the traffic lights alone (x 68, then 8px of air); native fullscreen hides
+   them and the band is empty. */
+:global([data-platform='darwin']) .frame[data-sidebar-hidden] {
+  --dsh-frame-leading-clearance: 76px;
+}
+
+:global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-hidden] {
+  --dsh-frame-leading-clearance: 0px;
+}
+
 :global([data-platform='darwin'][data-fullscreen]) .leadingSeat {
   left: 12px;
 }

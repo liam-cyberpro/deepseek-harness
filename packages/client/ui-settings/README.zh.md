@@ -42,7 +42,9 @@ kind: "package-reference"
 <a id="filling-the-settings-slots"></a>
 ### 填充设置 slot
 
-设置界面会注册进本包声明的 slot 类型。外壳（`sidebar.settings` 占位方、导航、界面框架）位于 ui-settings-general；功能页面注册 `settings.section` 贡献；「插件」分区承载 `settings.plugins.tab` 页面；首次使用引导步骤注册 `settings.onboarding`。跨命名空间的表面（schema 内省、已服务命名空间目录、`hasDocument`）通过 `ctx.configForms.describe()` 读同一面镜像。
+设置界面会注册进本包声明的 slot 类型。外壳（`sidebar.settings` 触发行，以及位于 `shell.overlay` 的窗口及其导航与界面框架）位于 ui-settings-general；功能页面注册 `settings.section` 贡献；「插件」分区承载 `settings.plugins.tab` 页面；首次使用引导步骤注册 `settings.onboarding`。跨命名空间的表面（schema 内省、已服务命名空间目录、`hasDocument`）通过 `ctx.configForms.describe()` 读同一面镜像。
+
+要替换设置窗口对话框内部的内容，注册 root 作用域的单一 slot `settings.frame`。窗口归外壳所有：body portal、背景遮罩与点击外部关闭、`role="dialog"` 元素（`aria-modal`、`aria-labelledby`、`data-shortcut-modal="settings"`、`tabIndex={-1}`）及其模态层（Escape、Tab、初始焦点、焦点返回、嵌套菜单顺序），`settings.open` 命令也由它关闭。frame 不处理任何按键与焦点。无占用方时，对话框容纳内置面板内容及其自有样式；有占用方时，对话框元素除居中与视口最大尺寸外不带面板样式，内部由插件绘制。占用方接收 `rows`（含 `id`、`order`、`label` 的导航行）、`activeId`（所请求的分区不存在时已回退为第一行）、`onSelect(id)`、`onClose()`、`titleId` 与 `renderSection(id)`。请将 `id={titleId}` 放在 frame 的标题上，对话框以它命名；带 `data-modal-autofocus` 的控件获得初始焦点，否则第一个可聚焦元素获得。`renderSection` 返回 React 节点，因为只有外壳能渲染分区：`settings.section` 只能由窗口条目声明一次。标题、操作、关闭与分区图标席位仅由默认面板渲染；引导步骤绘制在对话框旁，与是否有占用方无关。
 
 要自定义页面的导航图标，使用 `ctx.slots.inject('settings.section.icon', ...)`，并以与其 `settings.section` 贡献相同的 `id` 注册图标组件。不匹配的 id 不会渲染，图标的 `label` 选项不会显示。组件接收以像素为单位的 `size` 和 `active`；外壳负责按钮、标签和装饰性图标容器。没有匹配的图标注册时，外壳渲染默认图标。释放图标贡献后恢复该默认图标。
 

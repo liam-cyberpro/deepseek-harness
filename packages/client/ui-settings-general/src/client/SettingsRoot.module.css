@@ -121,6 +121,19 @@
   outline: none;
 }
 
+/* The dialog around a plugin-filled settings.frame: stacking above the mask,
+   centering (from .overlay) and a viewport maximum; the plugin draws the rest. */
+.panelFrame {
+  position: relative;
+  z-index: 1;
+  max-width: 100vw;
+  max-height: 100vh;
+}
+
+.panelFrame:focus {
+  outline: none;
+}
+
 /* Nav rail (figma .Setting-nav 501:29958): the 188px track's cells, pad
    (12,0), no own fill — the panel white shows through. */
 .nav {
