@@ -781,4 +781,29 @@ describe('Conversation inject API', () => {
     unsubscribe()
     await b.runtime.dispose()
   })
+
+  it('lists a shadowed View once, in its own place, under the label of the entry that renders', async () => {
+    const b = await bench()
+    const source = b.viewSource(ROOT)
+    const unsubscribe = source.subscribe(vi.fn())
+    const view = (options: { id: string; order: number; label: string; priority?: number }) =>
+      b.slots.register({ name: 'conversation.view', ...options }, (() => null) as never)
+    view({ id: 'chat', order: 0, label: 'Chat' })
+    view({ id: 'trajectory', order: 10, label: 'Trajectory' })
+    view({ id: 'custom', order: 20, label: 'Custom' })
+    const plain = ['Chat', 'Trajectory', 'Custom']
+    await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.label)).toEqual(plain) })
+
+    const removeShadow = view({ id: 'trajectory', order: 10, label: 'Steps', priority: -1 })
+    await vi.waitFor(() => {
+      expect(source.getSnapshot()).toEqual([
+        { id: 'chat', label: 'Chat' }, { id: 'trajectory', label: 'Steps' }, { id: 'custom', label: 'Custom' },
+      ])
+    })
+
+    removeShadow()
+    await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.label)).toEqual(plain) })
+    unsubscribe()
+    await b.runtime.dispose()
+  })
 })

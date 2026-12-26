@@ -209,7 +209,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
 
   const viewTabs = (): ViewTab[] => {
     const tabs: ViewTab[] = []
-    for (const entry of slots.entries('conversation.view')) {
+    // A View shadowed by a lower priority shows once, as its winner; the slot sorts by priority first, so the tab place is `order` again.
+    const winners = [...slots.entriesOfSlot('conversation.view')]
+      .sort((left, right) => (left.options.order ?? 0) - (right.options.order ?? 0))
+    for (const entry of winners) {
       /* v8 ignore next -- list registration validates id at load. */
       if (entry.options.id === undefined) continue
       if (!ctx.configForms.developerTools.enabled.getSnapshot() && entry.options.id === TRAJECTORY_VIEW_ID) continue
