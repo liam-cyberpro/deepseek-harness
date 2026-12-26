@@ -1,7 +1,7 @@
 # The Deus openings on top of a DSH release
 
-Branch `deus/<version>` = the DSH release tag `dsh-v<version>` plus one change: a plugin can hide the left sidebar, open Settings and draw its inside, and fill the session title.
-A second change: the tabs of a session list a view once, as the entry that draws, in the place its `order` says; the release lists every entry, so a view a plugin puts in front of another showed as two tabs. Specs: `apply-inject.client.spec.tsx`, "lists a shadowed View once".
+Branch `deus/<version>` = the DSH release tag `dsh-v<version>` plus two changes. The first: a plugin can hide the left sidebar, open Settings and draw its inside, and fill the session title.
+The second: the tabs of a session follow the rows the view area draws, one per view id, in the place its `order` says. The release lists every entry, so a view a plugin puts in front of another showed as two tabs. A view that crashed keeps its tab, as in the release; its area is empty. Specs: `apply-inject.client.spec.tsx`, "lists a shadowed View once" and the two after it.
 With no plugin asking, DSH is what the release is. This branch never goes upstream.
 
 ## Build and put together

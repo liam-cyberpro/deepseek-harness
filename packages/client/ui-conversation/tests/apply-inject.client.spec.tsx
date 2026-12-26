@@ -165,6 +165,19 @@ async function bench(renderQuote = false) {
   }
 }
 
+/** What the renderer reports when the entry with this label throws while it draws. */
+function crash(slots: unknown, label: string): void {
+  const { _core: core } = slots as {
+    _core: {
+      entries: (key: string) => readonly { options: { label?: unknown } }[]
+      reportEntryError: (key: string, entry: unknown, error: unknown, info: { abdicate: boolean }) => void
+    }
+  }
+  const entry = core.entries('conversation.view').find(candidate => candidate.options.label === label)
+  if (entry === undefined) throw new Error(`no View labelled ${label}`)
+  core.reportEntryError('conversation.view', entry, new Error('crashed'), { abdicate: true })
+}
+
 describe('Conversation inject API', () => {
   it.each(['zh', 'en'])('submits empty continuation input in the %s locale', async (locale) => {
     const b = await bench()
@@ -803,6 +816,44 @@ describe('Conversation inject API', () => {
 
     removeShadow()
     await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.label)).toEqual(plain) })
+    unsubscribe()
+    await b.runtime.dispose()
+  })
+
+  it('gives the tab back to the shadowed View when the one in front crashes', async () => {
+    const b = await bench()
+    const source = b.viewSource(ROOT)
+    const unsubscribe = source.subscribe(vi.fn())
+    const view = (options: { id: string; order: number; label: string; priority?: number }) =>
+      b.slots.register({ name: 'conversation.view', ...options }, (() => null) as never)
+    view({ id: 'chat', order: 0, label: 'Chat' })
+    view({ id: 'trajectory', order: 10, label: 'Trajectory' })
+    view({ id: 'trajectory', order: 10, label: 'Steps', priority: -1 })
+    await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.label)).toEqual(['Chat', 'Steps']) })
+
+    crash(b.slots, 'Steps')
+    await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.label)).toEqual(['Chat', 'Trajectory']) })
+    unsubscribe()
+    await b.runtime.dispose()
+  })
+
+  it('keeps the tab of a View whose every entry crashed, in its place', async () => {
+    const b = await bench()
+    const source = b.viewSource(ROOT)
+    const unsubscribe = source.subscribe(vi.fn())
+    const view = (options: { id: string; order: number; label: string; priority?: number }) =>
+      b.slots.register({ name: 'conversation.view', ...options }, (() => null) as never)
+    view({ id: 'chat', order: 0, label: 'Chat' })
+    view({ id: 'trajectory', order: 10, label: 'Trajectory' })
+    view({ id: 'custom', order: 20, label: 'Custom' })
+    const ids = ['chat', 'trajectory', 'custom']
+    await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.id)).toEqual(ids) })
+
+    crash(b.slots, 'Chat')
+    crash(b.slots, 'Trajectory')
+    await vi.waitFor(() => { expect(b.slots.entriesOfSlot('conversation.view')).toHaveLength(1) })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(source.getSnapshot().map(tab => tab.id)).toEqual(ids)
     unsubscribe()
     await b.runtime.dispose()
   })

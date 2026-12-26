@@ -209,10 +209,17 @@ export function apply(ctx: Context, config: Config = Config({})): void {
 
   const viewTabs = (): ViewTab[] => {
     const tabs: ViewTab[] = []
-    // A View shadowed by a lower priority shows once, as its winner; the slot sorts by priority first, so the tab place is `order` again.
-    const winners = [...slots.entriesOfSlot('conversation.view')]
-      .sort((left, right) => (left.options.order ?? 0) - (right.options.order ?? 0))
-    for (const entry of winners) {
+    // The rows the list renderer draws (ui-renderer scoped-slots): one per id, its shadowing winner, or its first
+    // entry once every entry of the id crashed, so the crash face keeps its tab; in the sequence of `order`.
+    const rows = [...slots.entriesOfSlot('conversation.view')]
+    const ids = new Set(rows.map(entry => entry.options.id))
+    for (const entry of slots.entries('conversation.view')) {
+      if (ids.has(entry.options.id)) continue
+      ids.add(entry.options.id)
+      rows.push(entry)
+    }
+    rows.sort((left, right) => (left.options.order ?? 0) - (right.options.order ?? 0))
+    for (const entry of rows) {
       /* v8 ignore next -- list registration validates id at load. */
       if (entry.options.id === undefined) continue
       if (!ctx.configForms.developerTools.enabled.getSnapshot() && entry.options.id === TRAJECTORY_VIEW_ID) continue
