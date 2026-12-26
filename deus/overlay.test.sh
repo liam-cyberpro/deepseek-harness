@@ -9,7 +9,7 @@ case "$T" in /?*) ;; *) exit 1;; esac
 T=$(cd "$T" && pwd -P) || exit 1
 trap 'rm -rf "$T"' EXIT
 bad=0; n=0
-A=lib/node_modules/@deepseek-ai/dsh; M=$A/node_modules/@deepseek-ai; PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation"
+A=lib/node_modules/@deepseek-ai/dsh; M=$A/node_modules/@deepseek-ai; PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation ui-input-trigger"
 named() { echo "{\"name\": \"@deepseek-ai/dsh-client-$1\"}"; }
 version() {
   mkdir -p "$1/$A"; echo '{"version": "9.9.9"}' > "$1/$A/package.json"
@@ -52,6 +52,7 @@ echo "DSH_VERSION_DIR=\"$T/gone\"" > "$T/l4"; check "a live folder that is gone"
 clone "$T/plain"; check "no git clone" 2 "is no git clone" "$C" "$T/launcher" "$T/plain"
 mkdir -p "$T/unbuilt/packages/client/ui-layout"; named ui-layout > "$T/unbuilt/packages/client/ui-layout/package.json"; check "a clone not built" 2 "is not built" "$C" "$T/launcher" "$T/unbuilt"
 cp -R "$T/clone" "$T/linked"; ln -s /etc "$T/linked/packages/client/ui-conversation/lib/out"; check "a link in the clone" 2 "a link in" "$C" "$T/launcher" "$T/linked"
+clone "$T/nomenu"; rm -rf "$T/nomenu/packages/client/ui-input-trigger/lib"; check "the input trigger package not built" 2 "ui-input-trigger is not built" "$C" "$T/launcher" "$T/nomenu"
 
 fresh; ln -s "$T/v/live" "$C/$M/dsh-client-ui-conversation/lib/out"; check "a link in the last package" 2 "a link in" "$C"
 fresh; ln -s /nowhere "$C/$M/dsh-client-ui-conversation/locale"; check "a link to nowhere" 2 "a link in" "$C"
@@ -66,5 +67,7 @@ fresh; echo '{"old": 1}' > "$C/DEUS-OVERLAY.json"
 check "a good copy" 0 "overlay in" "$C"
 check "the same copy again" 0 "overlay in" "$C"
 if ! { [ "$(cat "$C/$M/dsh-client-ui-conversation/lib/client.js")" = new ] && grep -q '"base": "9.9.9"' "$C/DEUS-OVERLAY.json" && grep -q '"dirty": false' "$C/DEUS-OVERLAY.json"; }; then echo "BAD the good copy is not right"; bad=1; fi
+[ "$(cat "$C/$M/dsh-client-ui-input-trigger/lib/client.js")" = new ] || { echo "BAD the good copy lacks the input trigger package"; bad=1; }
+grep -q '"dsh-client-ui-input-trigger/lib/client.js"' "$C/DEUS-OVERLAY.json" || { echo "BAD DEUS-OVERLAY.json does not list the input trigger package"; bad=1; }
 [ "$before" = "$(sums)" ] || { echo "BAD the live folder changed"; bad=1; }
 exit $bad

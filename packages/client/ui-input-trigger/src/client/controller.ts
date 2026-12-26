@@ -5,7 +5,8 @@
  * and the candidate-fetch lifecycle — and executes pick outcomes by
  * dispatching the scoped input-mutation events. The root InputTriggerService keeps
  * only the source roster. One controller per session scope; the service
- * disposes it with the scope fiber.
+ * disposes it with the scope fiber. A controller built with `box` is the engine
+ * of a second input box and hands outcomes to the box instead.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -16,9 +17,10 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { detectTrigger } from '../core/detect.ts'
 import { MENU_CLOSED, menuReduce, seedGroups } from '../core/menu.ts'
 import type { MenuEvent, MenuState, TriggerHit } from '../core/contract.ts'
+import type { InputTriggerBoxOptions } from './contract.ts'
 import type {
   ClientSessionContext, InputTriggerCandidate, InputTriggerCrumb, InputTriggerSource, PickAction,
-  SubmitEnvelope, TriggerChar, TriggerGuard,
+  SubmitEnvelope, TokenSpan, TriggerChar, TriggerGuard,
 } from '../types.ts'
 
 /** Token identity a dismissal sticks to: the same trigger, query, and span bounds. */
@@ -42,6 +44,14 @@ export interface SourceRoster {
   all(): readonly InputTriggerSource[]
 }
 
+/**
+ * What turns a controller into the engine of a second input box
+ * ({@link InputTriggerBoxOptions}), with `rowsOnly` resolved by the service.
+ */
+export type InputTriggerControllerBox =
+  & Omit<InputTriggerBoxOptions, 'sessionCtx' | 'rowsOnly'>
+  & { readonly rowsOnly: readonly string[] }
+
 /** Construction hooks for one controller. */
 export interface InputTriggerControllerDeps {
   /** The owning session scope (event dispatch + teardown registration site). */
@@ -50,6 +60,12 @@ export interface InputTriggerControllerDeps {
   sessionId: SessionId
   /** Root-service roster view. */
   roster: SourceRoster
+  /**
+   * Present for a box's controller: it never warms a source, ignores sources
+   * its box does not name, and hands every pick to `box.onOutcome` instead of
+   * dispatching the scoped input events. Absent = the session's own controller.
+   */
+  box?: InputTriggerControllerBox
 }
 
 /**
@@ -106,10 +122,11 @@ export class InputTriggerController {
   constructor(private readonly deps: InputTriggerControllerDeps) {
     // Scope-birth prewarm: sessions are always agent-backed, so the one-time
     // roster warm here replaces the projection-transition watch — there are
-    // no capability steps to react to.
+    // no capability steps to react to. A box never warms: a warm after a failed
+    // first one costs a request, so its lists are fetched at its first trigger.
     const projection = this.project()
     for (const src of deps.roster.all()) {
-      src.warm?.(projection)
+      if (deps.box === undefined) src.warm?.(projection)
       this.watchLexicon(src, projection)
     }
     this.refreshLexicon()
@@ -328,7 +345,7 @@ export class InputTriggerController {
       const outcome = src.matchSpace(projection, token)
       if (outcome === undefined) continue
       if (outcome === 'handled') return true
-      return this.execute(outcome, hit.span)
+      return this.execute(src.name, outcome, hit.span)
     }
     return false
   }
@@ -423,6 +440,7 @@ export class InputTriggerController {
    * @param source - the source whose registration was disposed.
    */
   sourceRemoved(source: InputTriggerSource): void {
+    if (this.ignores(source)) return
     const state = this.menu.getSnapshot()
     if (state.open && state.hit !== null && state.hit.trigger === source.trigger) {
       this.reduce({ type: 'source-failed', generation: state.generation, source: source.name })
@@ -436,12 +454,14 @@ export class InputTriggerController {
    * Admit a source registered after this controller's birth (root registry
    * change notification): warm it and fold its roll into the live lexicon —
    * the constructor-time prewarm covers only the roster present at scope
-   * birth.
+   * birth. A box's controller ignores a source its box does not name and never
+   * warms one it does.
    * @param source - the newly registered source.
    */
   sourceAdded(source: InputTriggerSource): void {
+    if (this.ignores(source)) return
     const projection = this.project()
-    source.warm?.(projection)
+    if (this.deps.box === undefined) source.warm?.(projection)
     this.watchLexicon(source, projection)
     this.refreshLexicon()
   }
@@ -479,10 +499,24 @@ export class InputTriggerController {
     return { sessionId: this.deps.sessionId }
   }
 
-  /** Execute a claim/insert/text outcome via the scoped input events (actx as dispatch subject); true = the input applied it. */
-  private execute(outcome: PickOutcome, span: import('../types.ts').TokenSpan): boolean {
-    const { actx } = this.deps
+  /** Whether this controller belongs to a box whose source list does not name `source`. */
+  private ignores(source: InputTriggerSource): boolean {
+    const { box } = this.deps
+    return box !== undefined && !box.sources.includes(source.name)
+  }
+
+  /**
+   * Execute a claim/insert/text outcome via the scoped input events (actx as
+   * dispatch subject), or hand it to the box's `onOutcome` and send no event.
+   * @param source - name of the source that answered.
+   * @param outcome - the source's pick outcome.
+   * @param span - the token span the outcome applies to.
+   * @returns true when the input (or the box) applied it.
+   */
+  private execute(source: string, outcome: PickOutcome, span: TokenSpan): boolean {
+    const { actx, box } = this.deps
     if (outcome === undefined || outcome === 'handled') return false
+    if (box !== undefined) return box.onOutcome({ kind: 'outcome', source, span, outcome })
     if ('claim' in outcome) {
       return actx.bail(actx, 'slash/input-begin-command', { claim: outcome.claim, span }) === true
     }
@@ -542,6 +576,7 @@ export class InputTriggerController {
     this.fetch = controller
     const generation = this.menu.getSnapshot().generation
     const projection = this.project()
+    const filter = this.deps.box?.filter
     for (const source of roster) {
       void source
         .candidates(projection, {
@@ -554,7 +589,19 @@ export class InputTriggerController {
         .then(
           (items) => {
             if (controller.signal.aborted) return
-            this.reduce({ type: 'source-settled', generation, source: source.name, items })
+            let shown = items
+            if (filter !== undefined) {
+              try {
+                shown = items.filter(item => filter(source.name, item))
+              } catch (error) {
+                // The box's own callback failed: fail the group as a failing
+                // source does, so the menu is never left pending.
+                console.error(`[ui-input-trigger] source "${source.name}" filter failed:`, error)
+                this.reduce({ type: 'source-failed', generation, source: source.name })
+                return
+              }
+            }
+            this.reduce({ type: 'source-settled', generation, source: source.name, items: shown })
           },
           (error: unknown) => {
             if (controller.signal.aborted) return
@@ -587,7 +634,10 @@ export class InputTriggerController {
     hit: TriggerHit,
     action: PickAction,
   ): void {
-    const outcome = src.onPick({
+    // A rows-only source of a box never runs: its row goes back to the box.
+    const { box } = this.deps
+    const rowOnly = box !== undefined && box.rowsOnly.includes(src.name)
+    const outcome = rowOnly ? undefined : src.onPick({
       candidate,
       session: this.project(),
       position: hit.position,
@@ -611,7 +661,10 @@ export class InputTriggerController {
     // a header off a draft nobody descended into — one that would name a
     // directory while hiding the locations its rows still need.
     this.drilled = action === 'drill'
-    if (!this.execute(outcome, hit.span)) this.drilled = false
+    const applied = rowOnly
+      ? box.onOutcome({ kind: 'row', source: src.name, span: hit.span, candidate })
+      : this.execute(src.name, outcome, hit.span)
+    if (!applied) this.drilled = false
   }
 
   /** Re-poll every header-bearing source in the hit roster and publish their crumbs. */

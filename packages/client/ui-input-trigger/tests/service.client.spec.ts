@@ -14,8 +14,9 @@ import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { InputTriggerController, InputTriggerService } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {
-  BeginCommandRequest, ClientSessionContext, CommandClaim, InsertReferenceRequest, PickOutcome,
-  ReferenceInsert, InputTriggerCandidate, InputTriggerPick, InputTriggerSource, SourceRoster, TriggerChar,
+  BeginCommandRequest, ClientSessionContext, CommandClaim, InputTriggerBox, InputTriggerBoxResult,
+  InputTriggerControllerBox, InsertReferenceRequest, PickOutcome, ReferenceInsert, InputTriggerCandidate,
+  InputTriggerPick, InputTriggerSource, SourceRoster, TriggerChar, TriggerGuard,
 } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 
 const sid = (k: string): SessionId => k as SessionId
@@ -80,8 +81,11 @@ function controllerBench(sources: InputTriggerSource[] = [], key = 'a') {
   return { root, actx: scope.ctx, controller, sources }
 }
 
-/** Real-service bench: a sessions face resolving scope tags to session ids. */
-async function serviceBench() {
+/**
+ * Real-service bench: a sessions face resolving scope tags to session ids.
+ * @param keepEndedScopes - keep a binding after its scope ended: a scope that is gone while its binding is still held.
+ */
+async function serviceBench(keepEndedScopes = false) {
   const root = new Context()
   const bindings = new Map<SessionId, { sessionId: SessionId; session: { sessionId: SessionId }; ctx: Context }>()
   root.provide('sessions', {
@@ -97,7 +101,7 @@ async function serviceBench() {
     const binding = { sessionId: id, session: { sessionId: id }, ctx: scope.ctx }
     bindings.set(id, binding)
     scope.ctx.effect(() => () => {
-      if (bindings.get(id) === binding) bindings.delete(id)
+      if (!keepEndedScopes && bindings.get(id) === binding) bindings.delete(id)
     })
     return { actx: scope.ctx, fiber: scope.fiber }
   }
@@ -1334,5 +1338,559 @@ describe('reference activation', () => {
     expect(controller.openReference('skill', { ref: '/review' })).toBe(false)
     controller.dispose()
     expect(controller.openReference('skill', { ref: '/review' })).toBe(false)
+  })
+})
+
+describe('open: a separate menu engine for a second input box', () => {
+  const PLAIN: TriggerGuard = { tier: 'plain' }
+  const REFERENCE: ReferenceInsert = { source: 'skill', ref: 'x', label: 'x', clipboardText: '/x' }
+  /** One pick outcome of each kind, with the scoped input event the session's own composer hears for it. */
+  const OUTCOMES = [
+    { kind: 'text', event: 'insert-text', outcome: { text: '/goal ' } },
+    { kind: 'insert', event: 'insert-reference', outcome: { insert: REFERENCE } },
+    { kind: 'claim', event: 'begin-command', outcome: { claim: claimOf('/goal ') } },
+  ] as const satisfies ReadonlyArray<{ kind: string; event: string; outcome: PickOutcome }>
+
+  /** What a box's `onOutcome` receives; it answers `applied`. */
+  function outcomes(applied = true) {
+    const results: InputTriggerBoxResult[] = []
+    return {
+      results,
+      onOutcome: (result: InputTriggerBoxResult) => {
+        results.push(result)
+        return applied
+      },
+    }
+  }
+
+  /** One listener per scoped input event: what the session's own composer would hear. */
+  function sessionEvents(actx: Context): string[] {
+    const heard: string[] = []
+    actx.on('slash/input-begin-command', () => { heard.push('begin-command'); return true })
+    actx.on('slash/input-insert-reference', () => { heard.push('insert-reference'); return true })
+    actx.on('slash/input-consume-token', () => { heard.push('consume-token'); return true })
+    actx.on('slash/input-insert-text', () => { heard.push('insert-text'); return true })
+    return heard
+  }
+
+  /** A controller built the way `open` builds a box's engine, for the paths the box face does not expose. */
+  function boxControllerBench(sources: InputTriggerSource[], box: InputTriggerControllerBox) {
+    const root = new Context()
+    const scope = createScope(root, sid('a'))
+    const roster: SourceRoster = {
+      sources: trigger => sources.filter(s => s.trigger === trigger),
+      all: () => sources,
+    }
+    const controller = new InputTriggerController({ actx: scope.ctx, sessionId: sid('a'), roster, box })
+    return { actx: scope.ctx, controller }
+  }
+
+  /** The row names one source's menu group holds right now. */
+  const rowNames = (box: Pick<InputTriggerBox, 'menu'>, source: string) =>
+    box.menu.getSnapshot().groups.find(g => g.source === source)?.items.map(item => item.name)
+
+  describe('a: sources and language reach every live controller, boxes included', () => {
+    it('a source registered after the box opened answers in the box and in the session\'s own controller', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill'], onOutcome: outcomes().onOutcome })
+      const own = inputTriggers.sessionOf(a.actx)
+      const subscribeLexicon = vi.fn(() => () => {})
+      inputTriggers.registerSource({
+        ...readySource('/', 'skill', [{ name: 'plan' }]).source, lexicon: () => ['plan'], subscribeLexicon,
+      })
+      // Each live controller takes the new source into its lexicon.
+      expect(subscribeLexicon).toHaveBeenCalledTimes(2)
+
+      box.track('/p', 2, PLAIN, 1)
+      own.track('/p', 2, PLAIN, 1)
+      await tick()
+      expect(rowNames(box, 'skill')).toEqual(['plan'])
+      expect(rowNames(own, 'skill')).toEqual(['plan'])
+    })
+
+    it('a source removed while the menu is open drops its group in the box and in the session\'s own controller', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      inputTriggers.registerSource(readySource('/', 'skill', [{ name: 'plan' }]).source)
+      const disposeLate = inputTriggers.registerSource(deferredSource('/', 'late').source)
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill', 'late'], onOutcome: outcomes().onOutcome })
+      const own = inputTriggers.sessionOf(a.actx)
+
+      box.track('/p', 2, PLAIN, 1)
+      own.track('/p', 2, PLAIN, 1)
+      await tick()
+      expect(box.menu.getSnapshot().groups.map(g => g.source)).toEqual(['skill', 'late'])
+      expect(own.menu.getSnapshot().groups.map(g => g.source)).toEqual(['skill', 'late'])
+      disposeLate()
+      expect(box.menu.getSnapshot().groups.map(g => g.source)).toEqual(['skill'])
+      expect(own.menu.getSnapshot().groups.map(g => g.source)).toEqual(['skill'])
+    })
+
+    it('a language change makes the open menu of a box and of the session\'s own controller ask again', async () => {
+      const { root, inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      let locale = 'en'
+      const candidates = vi.fn(() => Promise.resolve([{ name: 'compact', description: locale }]))
+      inputTriggers.registerSource({ trigger: '/', name: 'command', candidates, onPick: () => undefined })
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['command'], onOutcome: outcomes().onOutcome })
+      const own = inputTriggers.sessionOf(a.actx)
+      box.track('/c', 2, PLAIN, 1)
+      own.track('/c', 2, PLAIN, 1)
+      await tick()
+      expect(candidates).toHaveBeenCalledTimes(2)
+
+      locale = 'zh'
+      root.emit('locale/change', { active: 'zh', locales: [], revision: 1 } as LocaleSnapshot)
+      await tick()
+      expect(candidates).toHaveBeenCalledTimes(4)
+      expect(box.menu.getSnapshot().groups[0]!.items).toEqual([{ name: 'compact', description: 'zh' }])
+      expect(own.menu.getSnapshot().groups[0]!.items).toEqual([{ name: 'compact', description: 'zh' }])
+    })
+  })
+
+  describe('b: one cleanup, used by dispose() and by the end of the session scope', () => {
+    const orders: ReadonlyArray<[string, (box: InputTriggerBox, end: () => Promise<void>) => Promise<void>]> = [
+      ['dispose() twice', async (box) => { box.dispose(); box.dispose() }],
+      ['the scope end alone', async (_box, end) => { await end() }],
+      ['dispose() then the scope end', async (box, end) => { box.dispose(); await end() }],
+      ['the scope end then dispose()', async (box, end) => { await end(); box.dispose() }],
+    ]
+
+    it.each(orders)('%s: no error, menu closed, open list aborted, late answer ignored, sources no longer heard', async (_name, run) => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const skill = deferredSource('/', 'skill')
+      inputTriggers.registerSource(skill.source)
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill', 'rolled'], onOutcome: outcomes().onOutcome })
+      box.track('/p', 2, PLAIN, 1)
+      expect(box.menu.getSnapshot().open).toBe(true)
+
+      await expect(run(box, () => a.fiber.dispose())).resolves.toBeUndefined()
+      expect(box.menu.getSnapshot().open).toBe(false)
+      expect(skill.pending[0]!.signal.aborted).toBe(true)
+      skill.pending[0]!.resolve([{ name: 'plan' }])
+      await tick()
+      expect(box.menu.getSnapshot().open).toBe(false)
+
+      const subscribeLexicon = vi.fn(() => () => {})
+      inputTriggers.registerSource(deferredSource('/', 'rolled', { lexicon: () => ['x'], subscribeLexicon }).source)
+      expect(subscribeLexicon).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('c: a pick reaches onOutcome and sends none of the scoped input events', () => {
+    type Path = 'click' | 'enter' | 'tab' | 'folder trail' | 'space'
+    const PATHS: readonly Path[] = ['click', 'enter', 'tab', 'folder trail', 'space']
+
+    /** Track `/goal`, then pick it the given way; returns what the session's composer heard and what the box got. */
+    async function drive(path: Path, outcome: PickOutcome, boxed: boolean) {
+      const results = outcomes()
+      const source: InputTriggerSource = {
+        trigger: '/',
+        name: 'command',
+        candidates: () => Promise.resolve([{ name: 'goal' }]),
+        onPick: () => outcome,
+        matchSpace: () => outcome,
+      }
+      const { actx, controller } = boxed
+        ? boxControllerBench([source], { sources: ['command'], rowsOnly: [], onOutcome: results.onOutcome })
+        : controllerBench([source])
+      const heard = sessionEvents(actx)
+      controller.track('/goal', 5, PLAIN, 1)
+      await tick()
+      if (path === 'click') controller.pick('command', 0)
+      else if (path === 'enter') expect(controller.arbitrate('enter', false)).toBe('pick-highlighted')
+      else if (path === 'tab') expect(controller.arbitrate('tab', false)).toBe('pick-highlighted')
+      else if (path === 'folder trail') controller.pick('command', 0, 'drill')
+      else expect(controller.onSpace()).toBe(true)
+      return { heard, results: results.results }
+    }
+
+    it.each(PATHS)('by %s: onOutcome once for a text, an insert and a claim; zero events', async (path) => {
+      for (const { kind, outcome } of OUTCOMES) {
+        const { heard, results } = await drive(path, outcome, true)
+        expect(heard, kind).toEqual([])
+        expect(results, kind).toEqual([{
+          kind: 'outcome', source: 'command', span: { start: 0, end: 5, draftRev: 1 }, outcome,
+        }])
+      }
+    })
+
+    it('without a box every path still sends its one scoped event, as today', async () => {
+      for (const path of PATHS) {
+        for (const { kind, event, outcome } of OUTCOMES) {
+          const { heard } = await drive(path, outcome, false)
+          expect(heard, `${path} ${kind}`).toEqual([event])
+        }
+      }
+    })
+  })
+
+  describe('d: a source that answers "handled" acted on the session, not on the box', () => {
+    it('without rowsOnly the source runs once, onOutcome is never called, the menu closes and no event is sent', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const heard = sessionEvents(a.actx)
+      const command = readySource('/', 'command', [{ name: 'plan' }], () => 'handled')
+      inputTriggers.registerSource(command.source)
+      const results = outcomes()
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['command'], onOutcome: results.onOutcome })
+      box.track('/p', 2, PLAIN, 1)
+      await tick()
+      box.pick('command', 0)
+      expect(command.picks).toHaveLength(1)
+      expect(results.results).toHaveLength(0)
+      expect(heard).toEqual([])
+      expect(box.menu.getSnapshot().open).toBe(false)
+    })
+
+    it('with rowsOnly onPick is never called and the row is handed back once', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const command = readySource('/', 'command', [{ name: 'plan' }], () => 'handled')
+      inputTriggers.registerSource(command.source)
+      const results = outcomes()
+      const box = inputTriggers.open({
+        sessionCtx: a.actx, sources: ['command'], rowsOnly: ['command'], onOutcome: results.onOutcome,
+      })
+      box.track('/p', 2, PLAIN, 1)
+      await tick()
+      box.pick('command', 0)
+      expect(command.picks).toHaveLength(0)
+      expect(results.results).toEqual([{
+        kind: 'row', source: 'command', span: { start: 0, end: 2, draftRev: 1 }, candidate: { name: 'plan' },
+      }])
+      expect(box.menu.getSnapshot().open).toBe(false)
+    })
+  })
+
+  describe('e: opening a box never warms a source', () => {
+    it('the session\'s own controller and two boxes warm each source once, also one added later', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const skill = deferredSource('/', 'skill')
+      inputTriggers.registerSource(skill.source)
+      inputTriggers.sessionOf(a.actx)
+      inputTriggers.open({ sessionCtx: a.actx, sources: ['skill', 'reference'], onOutcome: outcomes().onOutcome })
+      inputTriggers.open({ sessionCtx: a.actx, sources: ['skill', 'reference'], onOutcome: outcomes().onOutcome })
+      const reference = deferredSource('@', 'reference')
+      inputTriggers.registerSource(reference.source)
+      expect(skill.warm).toHaveBeenCalledExactlyOnceWith({ sessionId: sid('a') })
+      expect(reference.warm).toHaveBeenCalledExactlyOnceWith({ sessionId: sid('a') })
+    })
+  })
+
+  describe('f: sessionOf keeps its lookup, lifetime and warm', () => {
+    it('with nobody opening, the same controller comes back and each source warms once', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const skill = deferredSource('/', 'skill')
+      inputTriggers.registerSource(skill.source)
+      const a = mint('a')
+      const first = inputTriggers.sessionOf(a.actx)
+      expect(inputTriggers.sessionOf(a.actx)).toBe(first)
+      expect(skill.warm).toHaveBeenCalledTimes(1)
+    })
+
+    it('open alone creates no session controller; sessionOf after it gives a new, separate one, warmed once', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const skill = deferredSource('/', 'skill')
+      inputTriggers.registerSource(skill.source)
+      const a = mint('a')
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill'], onOutcome: outcomes().onOutcome })
+      expect(skill.warm).not.toHaveBeenCalled()
+
+      const own = inputTriggers.sessionOf(a.actx)
+      expect(own.menu).not.toBe(box.menu)
+      expect(inputTriggers.sessionOf(a.actx)).toBe(own)
+      expect(skill.warm).toHaveBeenCalledTimes(1)
+    })
+
+    it('open throws the same error as sessionOf off an unscoped context', async () => {
+      const { root, inputTriggers } = await serviceBench()
+      expect(() => inputTriggers.open({ sessionCtx: root, sources: [], onOutcome: () => true }))
+        .toThrow('slash.sessionOf requires a retained Session scope')
+    })
+  })
+
+  describe('behaviour of the box beside the session\'s own controller', () => {
+    function skillBench() {
+      return serviceBench().then((bench) => {
+        const skill = readySource('/', 'skill', [{ name: 'plan' }, { name: 'ship' }], () => ({ text: '/plan ' }))
+        bench.inputTriggers.registerSource(skill.source)
+        return { ...bench, skill }
+      })
+    }
+
+    it('two boxes and sessionOf on one session are three controllers, each with its own word, highlight and closed state', async () => {
+      const { inputTriggers, mint } = await skillBench()
+      const a = mint('a')
+      const own = inputTriggers.sessionOf(a.actx)
+      const first = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill'], onOutcome: outcomes().onOutcome })
+      const second = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill'], onOutcome: outcomes().onOutcome })
+      expect(new Set([own.menu, first.menu, second.menu]).size).toBe(3)
+
+      own.track('/p', 2, PLAIN, 1)
+      first.track('/s', 2, PLAIN, 1)
+      second.track('/', 1, PLAIN, 1)
+      await tick()
+      expect([own, first, second].map(c => c.menu.getSnapshot().hit?.query)).toEqual(['p', 's', ''])
+
+      first.hover('skill', 1)
+      expect(first.menu.getSnapshot().highlight).toEqual({ source: 'skill', index: 1 })
+      expect(own.menu.getSnapshot().highlight).toEqual({ source: 'skill', index: 0 })
+
+      expect(first.arbitrate('escape', false)).toBe('consumed')
+      expect(first.menu.getSnapshot().open).toBe(false)
+      expect(own.menu.getSnapshot().open).toBe(true)
+      expect(second.menu.getSnapshot().open).toBe(true)
+      second.track('/s', 2, PLAIN, 1)
+      expect(second.menu.getSnapshot().open).toBe(true)
+    })
+
+    it.each([
+      ['the box tracks first, then the session\'s own controller', 'box first'],
+      ['the session\'s own controller tracks first, then the box', 'own first'],
+    ] as const)('%s, then the box picks: onOutcome runs once and the session hears nothing', async (_name, order) => {
+      const { inputTriggers, mint } = await skillBench()
+      const a = mint('a')
+      const heard = sessionEvents(a.actx)
+      const own = inputTriggers.sessionOf(a.actx)
+      const results = outcomes()
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill'], onOutcome: results.onOutcome })
+      if (order === 'box first') {
+        box.track('/p', 2, PLAIN, 1)
+        own.track('/p', 2, PLAIN, 1)
+      } else {
+        own.track('/p', 2, PLAIN, 1)
+        box.track('/p', 2, PLAIN, 1)
+      }
+      await tick()
+
+      box.pick('skill', 0)
+      expect(results.results).toHaveLength(1)
+      expect(heard).toEqual([])
+      expect(own.menu.getSnapshot().open).toBe(true)
+
+      own.pick('skill', 0)
+      expect(heard).toEqual(['insert-text'])
+      expect(results.results).toHaveLength(1)
+    })
+
+    it('a rowsOnly source hands the highlighted row back on Enter and its onPick is never called', async () => {
+      const { inputTriggers, mint, skill } = await skillBench()
+      const a = mint('a')
+      const results = outcomes()
+      const box = inputTriggers.open({
+        sessionCtx: a.actx, sources: ['skill'], rowsOnly: ['skill'], onOutcome: results.onOutcome,
+      })
+      box.track('/s', 2, PLAIN, 1)
+      await tick()
+      box.hover('skill', 1)
+      expect(box.arbitrate('enter', false)).toBe('pick-highlighted')
+      expect(skill.picks).toHaveLength(0)
+      expect(results.results).toMatchObject([{ kind: 'row', source: 'skill', candidate: { name: 'ship' } }])
+    })
+
+    it('filter drops rows before they settle: never highlighted, and a group left empty closes the menu', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      inputTriggers.registerSource(readySource('/', 'skill', [{ name: 'keep-a' }, { name: 'drop-b' }, { name: 'keep-c' }]).source)
+      const own = inputTriggers.sessionOf(a.actx)
+      const seen: Array<[string, string]> = []
+      let dropAll = false
+      const box = inputTriggers.open({
+        sessionCtx: a.actx,
+        sources: ['skill'],
+        filter: (source, item) => {
+          seen.push([source, item.name])
+          return !dropAll && !item.name.startsWith('drop')
+        },
+        onOutcome: outcomes().onOutcome,
+      })
+      box.track('/k', 2, PLAIN, 1)
+      own.track('/k', 2, PLAIN, 1)
+      await tick()
+      expect(rowNames(box, 'skill')).toEqual(['keep-a', 'keep-c'])
+      expect(rowNames(own, 'skill')).toEqual(['keep-a', 'drop-b', 'keep-c'])
+      expect(seen).toEqual([['skill', 'keep-a'], ['skill', 'drop-b'], ['skill', 'keep-c']])
+      expect(box.arbitrate('down', false)).toBe('consumed')
+      expect(box.menu.getSnapshot().highlight).toEqual({ source: 'skill', index: 1 })
+
+      dropAll = true
+      box.dismiss()
+      box.track('/ke', 3, PLAIN, 2)
+      await tick()
+      expect(box.menu.getSnapshot().open).toBe(false)
+    })
+
+    describe('a folder step and the answer of onOutcome', () => {
+      /** An `@` source whose pick drills into a folder, as the reference source does. */
+      function folderSource(): InputTriggerSource {
+        return {
+          trigger: '@',
+          name: 'reference',
+          candidates: () => Promise.resolve([{ name: 'src', drill: true, value: 'src' }]),
+          header: (_session, req) => (req.drilled
+            ? req.query.split('/').filter(Boolean).map(label => ({ label, value: label }))
+            : undefined),
+          onPick: () => ({ text: '@src/', continue: true }),
+        }
+      }
+
+      it.each([[false, 0], [true, 1]] as const)('onOutcome returning %s leaves %s crumb(s) in the folder trail', async (applied, crumbs) => {
+        const { inputTriggers, mint } = await serviceBench()
+        const a = mint('a')
+        inputTriggers.registerSource(folderSource())
+        const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['reference'], onOutcome: outcomes(applied).onOutcome })
+        box.track('@sr', 3, PLAIN, 1)
+        await tick()
+        box.pick('reference', 0, 'drill')
+        box.track('@src/', 5, PLAIN, 2)
+        await tick()
+        expect(box.headers.getSnapshot().get('reference')?.length ?? 0).toBe(crumbs)
+      })
+    })
+
+    it('dispose twice, session gone, source added after dispose: no error and no late answer', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const skill = deferredSource('/', 'skill')
+      inputTriggers.registerSource(skill.source)
+      const results = outcomes()
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['skill', 'late'], onOutcome: results.onOutcome })
+      box.track('/p', 2, PLAIN, 1)
+      const pending = skill.pending[0]!
+
+      box.dispose()
+      box.dispose()
+      await a.fiber.dispose()
+      const late = readySource('/', 'late', [{ name: 'x' }])
+      expect(() => inputTriggers.registerSource(late.source)).not.toThrow()
+      pending.resolve([{ name: 'plan' }])
+      await tick()
+      box.track('/l', 2, PLAIN, 2)
+      box.pick('skill', 0)
+      await tick()
+      expect(box.menu.getSnapshot().open).toBe(false)
+      expect(results.results).toHaveLength(0)
+    })
+
+    it('a source added later is asked only by a box that names it, and by the session\'s own controller', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const own = inputTriggers.sessionOf(a.actx)
+      const naming = inputTriggers.open({ sessionCtx: a.actx, sources: ['late'], onOutcome: outcomes().onOutcome })
+      const other = inputTriggers.open({ sessionCtx: a.actx, sources: ['other'], onOutcome: outcomes().onOutcome })
+      const candidates = vi.fn(() => Promise.resolve([{ name: 'x' }]))
+      const subscribeLexicon = vi.fn(() => () => {})
+      inputTriggers.registerSource({
+        trigger: '/', name: 'late', candidates, onPick: () => undefined, lexicon: () => ['x'], subscribeLexicon,
+      })
+      expect(subscribeLexicon).toHaveBeenCalledTimes(2)
+
+      naming.track('/x', 2, PLAIN, 1)
+      other.track('/x', 2, PLAIN, 1)
+      own.track('/x', 2, PLAIN, 1)
+      await tick()
+      expect(candidates).toHaveBeenCalledTimes(2)
+      expect(naming.menu.getSnapshot().groups.map(g => g.source)).toEqual(['late'])
+      expect(other.menu.getSnapshot().open).toBe(false)
+      expect(own.menu.getSnapshot().groups.map(g => g.source)).toEqual(['late'])
+    })
+
+    it('a filter that throws is logged and fails its group: the menu is not left pending and later letters work', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      inputTriggers.registerSource(readySource('/', 'skill', [{ name: 'plan' }]).source)
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      let broken = true
+      const box = inputTriggers.open({
+        sessionCtx: a.actx,
+        sources: ['skill'],
+        filter: () => {
+          if (broken) throw new Error('filter boom')
+          return true
+        },
+        onOutcome: outcomes().onOutcome,
+      })
+      box.track('/p', 2, PLAIN, 1)
+      await tick()
+      expect(log.mock.calls[0]?.[0]).toBe('[ui-input-trigger] source "skill" filter failed:')
+      expect(box.menu.getSnapshot().groups.some(g => g.status === 'pending')).toBe(false)
+      expect(box.arbitrate('enter', false)).toBe('pass')
+
+      broken = false
+      box.track('/pl', 3, PLAIN, 2)
+      await tick()
+      expect(rowNames(box, 'skill')).toEqual(['plan'])
+      expect(box.arbitrate('enter', false)).toBe('pick-highlighted')
+      log.mockRestore()
+    })
+
+    it('a crumb pick reaches onOutcome, sends no session event, and asks the source with the drill action', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const heard = sessionEvents(a.actx)
+      const picks: InputTriggerPick[] = []
+      inputTriggers.registerSource({
+        trigger: '@',
+        name: 'reference',
+        candidates: () => Promise.resolve([{ name: 'src', drill: true, value: 'src' }]),
+        header: (_session, req) => (req.drilled
+          ? req.query.split('/').filter(Boolean).map(label => ({ label, value: label }))
+          : undefined),
+        onPick: (pick) => {
+          picks.push(pick)
+          return { text: `@${String(pick.candidate.value)}/`, continue: true }
+        },
+      })
+      const results = outcomes()
+      const box = inputTriggers.open({ sessionCtx: a.actx, sources: ['reference'], onOutcome: results.onOutcome })
+      box.track('@sr', 3, PLAIN, 1)
+      await tick()
+      box.pick('reference', 0, 'drill')
+      box.track('@src/lib/', 9, PLAIN, 2)
+      await tick()
+      expect(box.headers.getSnapshot().get('reference')?.map(crumb => crumb.label)).toEqual(['src', 'lib'])
+
+      picks.length = 0
+      results.results.length = 0
+      box.pickCrumb('reference', 0)
+      expect(picks).toHaveLength(1)
+      expect(picks[0]).toMatchObject({ action: 'drill', candidate: { name: 'src', value: 'src' } })
+      expect(results.results).toMatchObject([{
+        kind: 'outcome', source: 'reference', outcome: { text: '@src/', continue: true },
+      }])
+      expect(heard).toEqual([])
+    })
+
+    it('a box opened while an unnamed source with a lexicon is registered does not subscribe to it', async () => {
+      const { inputTriggers, mint } = await serviceBench()
+      const a = mint('a')
+      const subscribeLexicon = vi.fn(() => () => {})
+      inputTriggers.registerSource(deferredSource('/', 'unnamed', { lexicon: () => ['x'], subscribeLexicon }).source)
+      inputTriggers.open({ sessionCtx: a.actx, sources: ['skill'], onOutcome: outcomes().onOutcome })
+      expect(subscribeLexicon).not.toHaveBeenCalled()
+
+      inputTriggers.open({ sessionCtx: a.actx, sources: ['unnamed'], onOutcome: outcomes().onOutcome })
+      expect(subscribeLexicon).toHaveBeenCalledTimes(1)
+    })
+
+    it('a scope that refuses the effect leaves nothing behind: no controller subscribed, none notified', async () => {
+      const { inputTriggers, mint } = await serviceBench(true)
+      const a = mint('a')
+      const subscribeLexicon = vi.fn(() => () => {})
+      const source = (name: string): InputTriggerSource =>
+        deferredSource('/', name, { lexicon: () => ['x'], subscribeLexicon }).source
+      inputTriggers.registerSource(source('skill'))
+      await a.fiber.dispose()
+
+      expect(() => inputTriggers.open({ sessionCtx: a.actx, sources: ['skill', 'later'], onOutcome: outcomes().onOutcome }))
+        .toThrow()
+      expect(subscribeLexicon).not.toHaveBeenCalled()
+      inputTriggers.registerSource(source('later'))
+      expect(subscribeLexicon).not.toHaveBeenCalled()
+    })
   })
 })

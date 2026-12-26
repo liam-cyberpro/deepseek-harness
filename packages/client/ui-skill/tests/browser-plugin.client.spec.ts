@@ -19,12 +19,12 @@ import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { InputTriggerService } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import { InputTriggerController, InputTriggerService } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { RemoteError, TestRemote, TestSessions } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionFixture } from '@deepseek-ai/dsh-client-test-runtime'
 import type { InjectParams } from '@deepseek-ai/dsh-client-ui-slots'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ClientSessionContext, InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { ClientSessionContext, InputTriggerSource, TriggerGuard } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { apply, inject } from '../src/client/index.ts'
 import { SkillRow as SkillToolRow } from '../src/client/SkillRow.tsx'
 import { SkillReference, type SkillReferenceInjected } from '../src/client/SkillReference.tsx'
@@ -602,5 +602,54 @@ describe('reference preview', () => {
     expect(source.openReference!(proj('child'), { ref: '/review' })).toBe(false)
     expect(list).not.toHaveBeenCalled()
     expect(openResource).not.toHaveBeenCalled()
+  })
+})
+
+describe('inside a second input box (inputTriggers.open)', () => {
+  /** Controllers over the real skill source: the session's own, and one built the way `open` builds a box's. */
+  async function controllers(list: ListFn) {
+    const b = await bench(list)
+    const roster = { sources: () => [b.source], all: () => [b.source] }
+    const own = () => new InputTriggerController({ actx: b.ctx, sessionId: sid('s1'), roster })
+    const box = () => new InputTriggerController({
+      actx: b.ctx,
+      sessionId: sid('s1'),
+      roster,
+      box: { sources: ['skill'], rowsOnly: [], onOutcome: () => true },
+    })
+    return { ...b, own, box }
+  }
+
+  const plain: TriggerGuard = { tier: 'plain' }
+
+  it('the session\'s controller, then a box that types "/", ask for the skill list once', async () => {
+    const { list, payloads } = countingList()
+    const { own, box } = await controllers(list)
+    own()
+    await vi.waitFor(() => { expect(payloads).toHaveLength(1) })
+    const engine = box()
+    expect(payloads).toHaveLength(1)
+    engine.track('/', 1, plain, 1)
+    await vi.waitFor(() => { expect(engine.menu.getSnapshot().groups[0]?.status).toBe('ready') })
+    expect(payloads).toHaveLength(1)
+  })
+
+  it('after a failed first list, opening a box asks nothing and typing "/" asks once', async () => {
+    const payloads: object[] = []
+    const { own, box } = await controllers((payload) => {
+      payloads.push(payload)
+      return payloads.length === 1
+        ? Promise.resolve({ ok: false as const, error: new RemoteError('gateway/internal', 'boom', {}) })
+        : listOk(CATALOG)(payload)
+    })
+    own()
+    await vi.waitFor(() => { expect(payloads).toHaveLength(1) })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const engine = box()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(payloads).toHaveLength(1)
+    engine.track('/', 1, plain, 1)
+    await vi.waitFor(() => { expect(engine.menu.getSnapshot().groups[0]?.status).toBe('ready') })
+    expect(payloads).toHaveLength(2)
   })
 })

@@ -17,7 +17,7 @@ import { en, ja, es, fr, de, ru, pt, zh, type MenuKey } from './locales.ts'
 
 export { InputTriggerService } from './service.ts'
 export { InputTriggerController } from './controller.ts'
-export type { InputTriggerControllerDeps, SourceRoster } from './controller.ts'
+export type { InputTriggerControllerBox, InputTriggerControllerDeps, SourceRoster } from './controller.ts'
 export type { MenuViewInjected } from './slots.ts'
 export type { MenuViewProps } from './MenuView.tsx'
 export type { MenuKey } from './locales.ts'
@@ -29,7 +29,9 @@ export type {
   TriggerGuard, TriggerPosition,
 } from '../types.ts'
 export type { DetectTrigger, ExactMatch, MenuEvent, MenuReduce, MenuState, TriggerHit } from '../core/contract.ts'
-export type { InputTriggerServiceContract } from './contract.ts'
+export type {
+  InputTriggerBox, InputTriggerBoxOptions, InputTriggerBoxResult, InputTriggerServiceContract,
+} from './contract.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

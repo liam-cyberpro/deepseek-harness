@@ -16,7 +16,11 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { RemoteError, TestRemote, TestSessions } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionFixture } from '@deepseek-ai/dsh-client-test-runtime'
 import { IconGoalOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ClientSessionContext, ConsumeTokenRequest, InputTriggerPick, InputTriggerSource, SubmitAttachment } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import { InputTriggerController } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type {
+  ClientSessionContext, ConsumeTokenRequest, InputTriggerBoxResult, InputTriggerPick, InputTriggerSource, SubmitAttachment,
+  TriggerGuard,
+} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { CommandContribution, CommandDecoration, PopupSelectSpec, SelectOption } from '../src/client/contract.ts'
 import type { CommandDescriptor } from '../src/client/directory.ts'
 import { CommandUiRuntime } from '../src/client/service.ts'
@@ -1197,5 +1201,97 @@ describe('directory invalidation events', () => {
     release({ commands: S2_CMDS })
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(source.matchSpace!(proj('s2'), '/attach')).not.toBeUndefined()
+  })
+})
+
+describe('inside a second input box (inputTriggers.open)', () => {
+  /** Controllers over the real command source: the session's own, and one built the way `open` builds a box's. */
+  async function controllers(opts: BenchOptions = {}) {
+    const b = await bench(opts)
+    const scope = b.mint('s1')
+    const roster = {
+      sources: (trigger: string) => trigger === '/' ? [b.source] : [],
+      all: () => [b.source],
+    }
+    const own = () => new InputTriggerController({ actx: scope.ctx, sessionId: sid('s1'), roster })
+    const box = (rowsOnly: readonly string[], results: InputTriggerBoxResult[]) => new InputTriggerController({
+      actx: scope.ctx,
+      sessionId: sid('s1'),
+      roster,
+      box: { sources: ['command'], rowsOnly, onOutcome: (result) => { results.push(result); return true } },
+    })
+    return { ...b, scope, own, box }
+  }
+
+  /** The session's own box, modelled by the compare-and-splice rule of its consume-token listener. */
+  function sessionText(scope: { ctx: Context }, text: string, rev: number) {
+    const state = { text, consumes: 0 }
+    scope.ctx.on('slash/input-consume-token', (request) => {
+      state.consumes++
+      if (request.guard.kind !== 'span' || request.guard.span.draftRev !== rev) return undefined
+      const { start, end } = request.guard.span
+      state.text = state.text.slice(0, start) + state.text.slice(end)
+      return true
+    })
+    return state
+  }
+
+  const plain: TriggerGuard = { tier: 'plain' }
+
+  it('with rowsOnly a pick of a bare command hands the row back: nothing runs and the session\'s text stays', async () => {
+    const { scope, box, executeCalls } = await controllers()
+    const results: InputTriggerBoxResult[] = []
+    const session = sessionText(scope, '/pl', 3)
+    const engine = box(['command'], results)
+    engine.track('/pl', 3, plain, 3) // the same draft number as the session's own text
+    await vi.waitFor(() => { expect(engine.menu.getSnapshot().groups[0]?.status).toBe('ready') })
+    engine.pick('command', 0)
+    expect(results).toMatchObject([{
+      kind: 'row', source: 'command', span: { start: 0, end: 3, draftRev: 3 }, candidate: { name: 'plan' },
+    }])
+    expect(executeCalls).toEqual([])
+    expect(session).toEqual({ text: '/pl', consumes: 0 })
+  })
+
+  it('without rowsOnly the command runs on the session and cuts the session\'s own text, which is why a box lists it as rows only', async () => {
+    const { scope, box, executeCalls } = await controllers()
+    const results: InputTriggerBoxResult[] = []
+    const session = sessionText(scope, '/pl', 3)
+    const engine = box([], results)
+    engine.track('/pl', 3, plain, 3)
+    await vi.waitFor(() => { expect(engine.menu.getSnapshot().groups[0]?.status).toBe('ready') })
+    engine.pick('command', 0)
+    expect(results).toEqual([])
+    expect(executeCalls).toEqual([{ sessionId: sid('s1'), line: '/plan', images: [] }])
+    expect(session).toEqual({ text: '', consumes: 1 })
+  })
+
+  it('the session\'s controller, then a box that types "/", ask for the command list once', async () => {
+    const { own, box, listCalls } = await controllers()
+    const results: InputTriggerBoxResult[] = []
+    own()
+    await vi.waitFor(() => { expect(listCalls).toHaveLength(1) })
+    const engine = box(['command'], results)
+    expect(listCalls).toHaveLength(1)
+    engine.track('/', 1, plain, 1)
+    await vi.waitFor(() => { expect(engine.menu.getSnapshot().groups[0]?.status).toBe('ready') })
+    expect(listCalls).toHaveLength(1)
+  })
+
+  it('after a failed first list, opening a box asks nothing and typing "/" asks once', async () => {
+    let calls = 0
+    const { own, box, listCalls } = await controllers({
+      commands: () => (++calls === 1 ? Promise.reject(new Error('list failed')) : Promise.resolve({ commands: S1_CMDS })),
+    })
+    const results: InputTriggerBoxResult[] = []
+    own()
+    await vi.waitFor(() => { expect(listCalls).toHaveLength(1) })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const engine = box(['command'], results)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(listCalls).toHaveLength(1)
+    engine.track('/', 1, plain, 1)
+    await vi.waitFor(() => { expect(engine.menu.getSnapshot().groups[0]?.status).toBe('ready') })
+    expect(listCalls).toHaveLength(2)
   })
 })

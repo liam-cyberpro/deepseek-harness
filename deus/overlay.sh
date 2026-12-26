@@ -21,7 +21,7 @@ LIVE=$(real "$LINE") || no "the live folder $LINE is not there"
 ! within "$LIVE" "$C" || no "$C holds the live version"
 A="$C/lib/node_modules/@deepseek-ai/dsh"; M="$A/node_modules/@deepseek-ai"
 [ "$(real "$M")" = "$M" ] || no "no DSH of its own in $C"
-PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation"
+PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation ui-input-trigger"
 PARTS="lib src locale README.md README.zh.md README.i18n.yaml"
 for p in $PK; do
   S="$B/packages/client/$p"; D="$M/dsh-client-$p"
