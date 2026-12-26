@@ -196,6 +196,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
 
 `conversation.input.activity` 在模型选择器与发送按钮之间承载一个控件。其 `onActiveChange` 回调将控件展开至整条工具栏并隐藏普通辅助控件和上下文用量按钮，同时保留编辑器与提交按钮。关闭活动后恢复这些控件，上下文详情保持关闭。首页输入框下方没有内容时，该区域保持收起。占用者在卸载时释放展开状态，并拥有活动专属反馈。
 
+`conversation.input.part` 是 Session 作用域的 Component Factory，绘制 composer 的权限控件（`{ part: 'permission', locked }`）或其 dock 条（`{ part: 'dock', only?, notify? }`）。composer 通过它绘制这两处；其他面板在自己的 `SessionProvider` 内调用 `renderFactorySlot('conversation.input.part', …)` 即可绘制，Factory 本身不持有 Session。没有 provider 时它取外层 Session，在其他面板上即主视图的 Session，主视图没有 Session 时则抛出错误。它不增加包裹元素，传给条目的 props 与以前相同，因此选择预设、完全访问警告和各个命令仍由注册在 `conversation.input.permission` 与 `conversation.input.dock` 下的条目负责。`only` 只绘制该 id 的 dock 条目，id 未知则不绘制任何内容。给出的 `notify` 优先于条目自带的同名 `notify`，并取代该次绘制中 dock 条目的失败通道，否则条目仍向该 Session 自己的 composer 提示汇报；不给出时该键不存在，条目沿用自己的 `notify`。为没有 composer 显示的 Session 绘制该部件仍会建立其输入状态，因此每个已注册的触发源会为它预热一次。
+
 会话标题右键使用共享[右键菜单](../ui-context-menu/README.zh.md)，目标是被点击面包屑所属会话。可复用图片库从其 Factory 注入的 `useContextMenu` hook 获取 `getTriggerProps`。
 
 单一的、会话作用域的 slot `conversation.session.header.title` 用于替换当前会话的标题文本，即 `conversation.session.header` 面包屑中的最后一项。其 owner props 为 `{ title }`（显示标题），会话 id 通过标准 `sessionId` prop 传入；插件注册方式为 `ctx.slots.register({ name: 'conversation.session.header.title' }, Title)`。该 slot 为 `inline`，占用方渲染在 span 锚点中；无占用方时，页眉绘制与此前完全相同的普通标题标记。上级面包屑、谱系席位、页眉操作、工具区与视图标签保持不变；标题区域会裁剪溢出内容，因此浮层必须使用 portal。

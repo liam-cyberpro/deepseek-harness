@@ -386,7 +386,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
         'conversation.session': { kind: 'single'; scope: 'session' }
         'conversation.composer': { kind: 'chain'; scope: 'session' }
         'conversation.composer.bar': { kind: 'single'; scope: 'session-maybe' }
-        'conversation.input.dock': { kind: 'list'; scope: 'session' }
         'conversation.hero.frame': { kind: 'hoc'; scope: 'root' }
         'conversation.hero.brand.mark': { kind: 'single'; scope: 'root' }
         'conversation.hero.workspace': { kind: 'single'; scope: 'root' }
@@ -398,6 +397,21 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       slots: {
         views: { scope: 'session' }
         widthControls: { scope: 'root'; props: ConversationWidthControlsInputProps }
+      }
+    }
+    /**
+     * One drawing of the composer's session parts: the permission control or the dock strip. The
+     * composer draws it, and another panel may draw it for a session of its own. Draw it inside a
+     * `SessionProvider` for that session; without one it takes the enclosing session, which on
+     * another panel is the main view's. Where the main view has no session (the New Session
+     * page), a call without a provider throws.
+     */
+    'conversation.input.part': {
+      scope: 'session'
+      props: ConversationInputPartProps
+      children: {
+        'conversation.input.permission': { kind: 'single'; scope: 'session' }
+        'conversation.input.dock': { kind: 'list'; scope: 'session' }
       }
     }
   }
@@ -470,6 +484,11 @@ export interface ConversationHeaderLineageOwnerProps {
 export interface InputZone {
   readonly session: SessionSnapshot
   readonly input: InputState
+  /**
+   * Where an entry reports a failure, set only by a caller that draws the dock outside the
+   * session's own composer. Absent in the composer: an entry then uses its own channel.
+   */
+  readonly notify?: (level: 'info' | 'error', text: string) => void
 }
 
 /** Conversation View entries obtain their data from registered standard hooks. */
@@ -661,13 +680,37 @@ export type ComposerBarProps =
   PropsRuntime<'conversation.composer.bar'>
   & PropsRenderSlots<
     | 'conversation.input.attachments' | 'conversation.input.overlay'
-    | 'conversation.input.permission'
     | 'conversation.input.left' | 'conversation.input.plan'
     | 'conversation.input.right' | 'conversation.input.model' | 'conversation.input.activity'
     | 'conversation.composer.dock'
   >
+  & PropsRenderFactories
   & InjectFace<ComposerBarInjected>
   & PropsLocale<'conversation'>
+
+/**
+ * Props of one drawing of the composer's session parts, `conversation.input.part`.
+ * The permission control and the dock strip each draw what their slot's entries
+ * register and own no behavior of their own.
+ */
+export type ConversationInputPartProps =
+  | {
+    /** The current-session permission control. */
+    readonly part: 'permission'
+    /** Whether the surrounding composer currently refuses interaction. */
+    readonly locked: boolean
+  }
+  | {
+    /** The strip of dock entries above the composer card. */
+    readonly part: 'dock'
+    /** Draw only the dock entry with this id, such as `'goal'` or `'queue'`; an unknown id draws nothing. */
+    readonly only?: string
+    /** Where a dock entry reports a failure, in place of the session's own composer notice. */
+    readonly notify?: (level: 'info' | 'error', text: string) => void
+  }
+
+/** Full props of the Factory that draws one of the composer's session parts. */
+export type ConversationInputPartComponentProps = FactoryComponentPropsOf<'conversation.input.part'>
 
 /** Owner values used to elect a composer takeover. */
 export interface ComposerChainProps {

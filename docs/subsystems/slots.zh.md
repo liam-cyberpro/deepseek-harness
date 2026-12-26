@@ -188,7 +188,7 @@ Factory: conversation.content [ConversationContent]
 │  └─ conversation.plan-review.actions
 ├─ conversation.composer.bar [InputBar]
 │  ├─ conversation.input.attachments
-│  ├─ conversation.input.permission
+│  ├─ calls Factory: conversation.input.part
 │  ├─ conversation.input.plan
 │  ├─ conversation.input.model
 │  │  └─ conversation.input.model.label
@@ -196,9 +196,7 @@ Factory: conversation.content [ConversationContent]
 │  ├─ conversation.composer.dock
 │  ├─ conversation.input.left
 │  └─ conversation.input.right
-├─ conversation.input.dock
-│  └─ id=queue [QueueDock]
-│     └─ calls Factory: conversation.user.text
+├─ calls Factory: conversation.input.part
 ├─ conversation.hero.frame [hoc]
 │  └─ id=pixel-whale [PixelWhale]
 ├─ conversation.hero.brand.mark
@@ -214,11 +212,17 @@ Factory: conversation.chat.user.content [UserContent]
 Factory: conversation.user.text [UserText]
 └─ conversation.user.text.node [keyed, inline]
 
+Factory: conversation.input.part [InputPart]
+├─ conversation.input.permission
+└─ conversation.input.dock
+   └─ id=queue [QueueDock]
+      └─ calls Factory: conversation.user.text
+
 Factory: conversation.images.content [MessageImagesContent / ImageGallery]
 Factory: conversation.chat.reasoning.content [ReasoningContent / MarkdownText]
 ```
 
-四个图片 Slot 默认均填入 `MessageImages`，由它携带调用者的图片引用和授权 loader 调用 `conversation.images.content`。用户与输出图片的替换互不影响。`conversation.user.text` Factory 由用户内容、Queue 和 Goal 共用；其 `inline: true` keyed Slot 使用 span 锚点及行内错误占位，而不是块级包装。
+四个图片 Slot 默认均填入 `MessageImages`，由它携带调用者的图片引用和授权 loader 调用 `conversation.images.content`。用户与输出图片的替换互不影响。`conversation.user.text` Factory 由用户内容、Queue 和 Goal 共用；其 `inline: true` keyed Slot 使用 span 锚点及行内错误占位，而不是块级包装。`conversation.input.part` Factory 为 composer 和其他面板绘制一个会话的权限控件或 dock 条；请在你所用会话的 `SessionProvider` 内绘制它，否则它取外层会话，而在其他面板上外层会话就是主视图的会话。主视图没有会话时（新会话页），不带 provider 的调用会抛出错误。
 
 生成的 [Client inspect catalog](../../packages/extensions/cordis-client-runner/src/client/slot-catalog.ts) 是包含所有外壳分支及每个 key 的完整参考，包含 cardinality、scope、owner props、标准 props、当前 occupant、声明 owner 与替换风险。运行中的动态包可以用 `cordis_inspect what:"client"` 查询实时树与某个精确 key；源码 catalog 由 `pnpm run gen-client-catalog` 根据 `SlotMap` 声明和 `slots.register()` 调用点生成。
 

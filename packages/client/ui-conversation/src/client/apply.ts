@@ -44,6 +44,7 @@ import { ConversationPanel } from './skeleton/ConversationPanel.tsx'
 import { ConversationHeader } from './skeleton/ConversationHeader.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { InputBar } from './skeleton/InputBar.tsx'
+import { InputPart } from './skeleton/InputPart.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { installStopShortcut } from './stop-shortcut.ts'
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from './view-selection.ts'
@@ -359,7 +360,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       'conversation.session': { kind: 'single', scope: 'session' },
       'conversation.composer': { kind: 'chain', scope: 'session' },
       'conversation.composer.bar': { kind: 'single', scope: 'session-maybe' },
-      'conversation.input.dock': { kind: 'list', scope: 'session' },
       'conversation.hero.frame': { kind: 'hoc', scope: 'root' },
       'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
       'conversation.hero.workspace': { kind: 'single', scope: 'root' },
@@ -402,6 +402,15 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       }),
     }),
   }, ConversationContent)
+
+  const registerInputPart = () => slots.registerFactory({
+    name: 'conversation.input.part',
+    scope: 'session',
+    children: {
+      'conversation.input.permission': { kind: 'single', scope: 'session' },
+      'conversation.input.dock': { kind: 'list', scope: 'session' },
+    },
+  }, InputPart)
 
   const registerConversationSession = () => slots.register({
     name: 'conversation.session',
@@ -479,7 +488,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     children: {
       'conversation.input.attachments': { kind: 'single', scope: 'session-maybe' },
       'conversation.input.overlay': { kind: 'list', scope: 'session' },
-      'conversation.input.permission': { kind: 'single', scope: 'session' },
       'conversation.input.left': { kind: 'list', scope: 'session' },
       'conversation.input.plan': { kind: 'single', scope: 'session' },
       'conversation.input.right': { kind: 'list', scope: 'session' },
@@ -600,6 +608,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }, ConversationPanel)
     yield registerConversationRoot()
     yield registerConversationContent()
+    yield registerInputPart()
     yield registerConversationSession()
     yield registerHeader()
     yield registerSessionHeader()

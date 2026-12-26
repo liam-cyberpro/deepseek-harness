@@ -186,7 +186,7 @@ Factory: conversation.content [ConversationContent]
 │  └─ conversation.plan-review.actions
 ├─ conversation.composer.bar [InputBar]
 │  ├─ conversation.input.attachments
-│  ├─ conversation.input.permission
+│  ├─ calls Factory: conversation.input.part
 │  ├─ conversation.input.plan
 │  ├─ conversation.input.model
 │  │  └─ conversation.input.model.label
@@ -194,9 +194,7 @@ Factory: conversation.content [ConversationContent]
 │  ├─ conversation.composer.dock
 │  ├─ conversation.input.left
 │  └─ conversation.input.right
-├─ conversation.input.dock
-│  └─ id=queue [QueueDock]
-│     └─ calls Factory: conversation.user.text
+├─ calls Factory: conversation.input.part
 ├─ conversation.hero.frame [hoc]
 │  └─ id=pixel-whale [PixelWhale]
 ├─ conversation.hero.brand.mark
@@ -212,11 +210,17 @@ Factory: conversation.chat.user.content [UserContent]
 Factory: conversation.user.text [UserText]
 └─ conversation.user.text.node [keyed, inline]
 
+Factory: conversation.input.part [InputPart]
+├─ conversation.input.permission
+└─ conversation.input.dock
+   └─ id=queue [QueueDock]
+      └─ calls Factory: conversation.user.text
+
 Factory: conversation.images.content [MessageImagesContent / ImageGallery]
 Factory: conversation.chat.reasoning.content [ReasoningContent / MarkdownText]
 ```
 
-All four image Slots default to `MessageImages`, which calls `conversation.images.content` with the caller's image references and authorized loader. User and output image replacements are independent. The `conversation.user.text` Factory is shared by user content, Queue, and Goal; its `inline: true` keyed Slot renders span anchors and inline error placeholders rather than block wrappers.
+All four image Slots default to `MessageImages`, which calls `conversation.images.content` with the caller's image references and authorized loader. User and output image replacements are independent. The `conversation.user.text` Factory is shared by user content, Queue, and Goal; its `inline: true` keyed Slot renders span anchors and inline error placeholders rather than block wrappers. The `conversation.input.part` Factory draws a session's permission control or dock strip for the composer and for other panels; draw it inside a `SessionProvider` for your session, because without one it takes the enclosing session, which on another panel is the main view's. Where the main view has no session (the New Session page), a call without a provider throws.
 
 The generated [Client inspect catalog](../../packages/extensions/cordis-client-runner/src/client/slot-catalog.ts) covers all shell branches and is the exhaustive contract for each key: cardinality, scope, owner props, standard props, current occupants, declaration owner, and replacement risk. A running dynamic package can query the live tree and an exact key with `cordis_inspect what:"client"`; the source catalog is generated from `SlotMap` declarations and `slots.register()` call sites by `pnpm run gen-client-catalog`.
 

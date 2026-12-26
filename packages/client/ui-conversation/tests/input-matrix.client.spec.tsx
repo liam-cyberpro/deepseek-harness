@@ -94,6 +94,7 @@ function mountBar(shell: SessionInputShell, over?: { running?: boolean; disabled
     useLexicon: bindSnapshotSelector(shell.lexicon),
     useMenuLauncher: bindSnapshotSelector(createSnapshotStore<string | null>(null)),
     renderSlot: (() => null) as InputBarProps['renderSlot'],
+    renderFactorySlot: (() => null) as InputBarProps['renderFactorySlot'],
     stop: vi.fn(),
     t: makeTranslate(zh, commonZh),
     variant: 'composer',

@@ -1433,7 +1433,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
       },
     ],
     ownerProps: [
-      '/** Point-in-time owner values for composer extension entries. */\nexport interface InputZone {\n  readonly session: SessionSnapshot\n  readonly input: InputState\n}',
+      '/** Point-in-time owner values for composer extension entries. */\nexport interface InputZone {\n  readonly session: SessionSnapshot\n  readonly input: InputState\n  /**\n   * Where an entry reports a failure, set only by a caller that draws the dock outside the\n   * session\'s own composer. Absent in the composer: an entry then uses its own channel.\n   */\n  readonly notify?: (level: \'info\' | \'error\', text: string) => void\n}',
     ],
     ownerPropsReferences: [
       'InputState',
@@ -1463,7 +1463,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     keyDomain: '',
     hookContext: '',
     slotInject: '',
-    declaredBy: 'factory \'conversation.content\' (client-ui-conversation), so it exists while that definition is registered',
+    declaredBy: 'factory \'conversation.input.part\' (client-ui-conversation), so it exists while that definition is registered',
     occupants: [
       'client-ui-conversation QueueDock id \'queue\'',
       'client-ui-conversation TodoDock id \'todo\'',
@@ -1778,7 +1778,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     keyDomain: '',
     hookContext: '',
     slotInject: '',
-    declaredBy: 'an entry in \'conversation.composer.bar\' (client-ui-conversation), so it exists while that entry is mounted',
+    declaredBy: 'factory \'conversation.input.part\' (client-ui-conversation), so it exists while that definition is registered',
     occupants: [
       'client-ui-permission-presets PermissionSelect',
       'experimental-liveshare ViewerPermissionSeat',

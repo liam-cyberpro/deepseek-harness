@@ -171,7 +171,7 @@ function bench(over?: BenchOptions) {
   const busyEnter = createSnapshotStore<'queue' | 'steer'>(over?.busyEnter ?? 'queue')
   const stopShortcut = createSnapshotStore<readonly string[]>(['Esc', 'Esc'])
   const slotCalls: { key: string; owner: unknown }[] = []
-  const renderSlot = ((key: string, owner: object) => {
+  const placeSlot = (key: string, owner: object): React.ReactNode => {
     slotCalls.push({ key, owner })
     if (key === 'conversation.input.overlay') return over?.overlay ?? null
     if (key === 'conversation.input.left') return over?.leftItems ?? null
@@ -182,7 +182,14 @@ function bench(over?: BenchOptions) {
     if (key === 'conversation.input.model') return over?.modelEntry ?? null
     if (key === 'conversation.input.activity') return over?.activityEntry?.(owner as InputActivityOwnerProps) ?? null
     return null
-  }) as never
+  }
+  const renderSlot = placeSlot as never
+  // The permission seat is drawn by the `conversation.input.part` Factory, which places that slot's entry.
+  const renderFactorySlot = ((name: string, owner: { part: string; locked: boolean }) => (
+    name === 'conversation.input.part' && owner.part === 'permission'
+      ? placeSlot('conversation.input.permission', { locked: owner.locked })
+      : null
+  )) as never
   const props: InputBarProps = {
     usePanelInfo: selector => selector({ activePanelId: null }),
     sessionId: SID,
@@ -233,6 +240,7 @@ function bench(over?: BenchOptions) {
     // Mirrors the real lookup chain (conversation namespace, then common).
     t: over?.t ?? makeTranslate(zh, commonZh),
     renderSlot,
+    renderFactorySlot,
     variant: over?.variant ?? 'composer',
     occurrence: over?.occurrence ?? 'main',
     ...(over?.inert === true ? { disabled: true } : {}),

@@ -31,7 +31,7 @@ import './control-row-dom.ts'
 import { InputBar } from '../src/client/skeleton/InputBar.tsx'
 import type { InputBarProps } from '../src/client/skeleton/InputBar.tsx'
 import type {
-  ComposerBarOwnerProps, ConversationContentInputProps, ConversationContentProps,
+  ComposerBarOwnerProps, ConversationContentInputProps, ConversationContentProps, ConversationInputPartProps,
   ConversationHeaderLineageOwnerProps, ConversationSessionHeaderSlotProps, ConversationSessionTitleOwnerProps,
   ConversationSessionSlotProps, ConversationSlotProps,
   ConversationViewActionsOwnerProps, ConversationViewsProps, HeroFrameOwnerProps,
@@ -340,6 +340,7 @@ function mount(
             seatOwners.push({ key, owner: seatOwner })
             return null
           }) as InputBarProps['renderSlot']}
+          renderFactorySlot={renderFactorySlot as never}
           {...bar}
         />
       )
@@ -359,10 +360,19 @@ function mount(
       : (opts?.fallback ?? null)
   )) as ConversationContentProps['renderSlotChain']
   const SessionProvider: ConversationContentProps['SessionProvider'] = ({ children }) => children
-  const renderFactorySlot = ((_name: string, input: ConversationContentInputProps, factoryOptions?: {
+  const renderFactorySlot = ((name: string, input: ConversationContentInputProps, factoryOptions?: {
     slots?: Record<string, (props: never) => ReactNode>
   }) => {
     if (options.headerOnly) return null
+    // The input part: the permission place or the dock, placed through the slot stub as the Factory does.
+    if (name === 'conversation.input.part') {
+      const part = (input as object) as ConversationInputPartProps
+      const place = renderSlot as (key: string, owner: object) => ReactNode
+      return part.part === 'permission'
+        ? place('conversation.input.permission', { locked: part.locked })
+        : place('conversation.input.dock', {})
+    }
+    if (name !== 'conversation.content') return null
     const common: ConversationViewsProps = {
       sessionId: SID,
       SessionProvider,
