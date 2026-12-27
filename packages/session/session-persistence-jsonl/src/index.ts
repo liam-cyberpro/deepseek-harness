@@ -186,6 +186,19 @@ interface ResolvedJsonlGeneration {
   readonly currentPath: string
 }
 
+/** What one log file's header read gave under one revision: its header, or `undefined` for an unreadable one. */
+interface MemoizedGenerationHeader {
+  readonly revision: PersistenceRevision
+  readonly metadata: GenerationHeader | undefined
+}
+
+/** One selected log file's header, with the physical identity its revision came from. */
+type StatArtifact = GenerationHeader & {
+  readonly path: string
+  readonly sourceVersion: number
+  readonly identity: JsonlPhysicalIdentity
+}
+
 /** One backend-owned historical preparation shared by its current callers. */
 interface MigrationPreparation {
   readonly sourcePath: string
@@ -312,6 +325,15 @@ class JsonlSessionPersistence extends SessionPersistence {
   private readonly coldLogMemo = new Map<SessionId, StoredLog>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
+  /**
+   * The header each selected log file held when it had a given stat-derived
+   * revision, so a listing stats every file but decodes only the headers of
+   * files that are new or changed. Keyed by file path and guarded by the
+   * revision, a changed, replaced, or removed file can never be served from
+   * an older read; a complete listing keeps only the files it found, and a
+   * listing that fails or is cancelled keeps every header it had finished.
+   */
+  private readonly headerMemo = new Map<string, MemoizedGenerationHeader>()
 
   constructor(ctx: Context, public config: Config, private readonly tracker: JsonlBackendTracker) {
     super(ctx)
@@ -515,8 +537,11 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   /**
    * List every stored session visible to this process: materialized artifacts
-   * plus this process's created-but-unmaterialized sessions.
-   * @param options - optional cancellation.
+   * plus this process's created-but-unmaterialized sessions. Every log is
+   * stat-ed; the header of a log whose revision is unchanged since an earlier
+   * listing is not read again. A log removed while the listing runs can still
+   * appear in that one result.
+   * @param options - optional cancellation; headers read before it fired are kept for later listings.
    * @returns one snapshot per session, in no promised order.
    */
   async list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]> {
@@ -530,21 +555,8 @@ class JsonlSessionPersistence extends SessionPersistence {
     const artifacts = await this.listArtifacts(signal)
     const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
       ? await this.historicalCorpusRevision(signal) : undefined
-    const statted = settledValues(await settleLimited(this.listLimit, artifacts, async (artifact) => {
-      signal?.throwIfAborted()
-      try {
-        const identity = await stat(artifact.path, { bigint: true })
-        signal?.throwIfAborted()
-        return { artifact, identity }
-      } catch (error: unknown) {
-        signal?.throwIfAborted()
-        if (!isENOENT(error)) throw error
-        return undefined
-      }
-    }))
-    for (const entry of statted) {
-      if (entry === undefined) continue
-      const { artifact, identity } = entry
+    for (const artifact of artifacts) {
+      const { identity } = artifact
       listed.add(artifact.header.id)
       snapshots.push({
         header: artifact.header,
@@ -1135,37 +1147,76 @@ class JsonlSessionPersistence extends SessionPersistence {
     return hash.digest('hex')
   }
 
-  private async listArtifacts(
-    signal?: AbortSignal,
-  ): Promise<Array<GenerationHeader & { path: string; sourceVersion: number }>> {
+  /**
+   * Stat every selected log file and read the header of each whose revision
+   * differs from the one its memoized read was made under; an unreadable header
+   * is remembered under its revision too, so a broken log is not opened again
+   * until it changes. A header read for a file that changed meanwhile is stored
+   * under the older revision, so the next listing reads it again. A log removed
+   * after its stat is listed when its header was already cached, otherwise left
+   * out; either way it is gone from the next listing.
+   * @param signal - optional cancellation; headers already read stay memoized.
+   * @returns one artifact per readable log with the identity its revision came from.
+   */
+  private async listArtifacts(signal?: AbortSignal): Promise<StatArtifact[]> {
     signal?.throwIfAborted()
     await this.ensureRootEncoding()
     signal?.throwIfAborted()
     const generations = await this.listGenerations(signal)
-    const headers = await settleLimited(this.listLimit, generations, async (selected) => {
+    interface Discovered {
+      readonly selected: ResolvedJsonlGeneration
+      readonly metadata: GenerationHeader | undefined
+      readonly identity: JsonlPhysicalIdentity
+    }
+    const headers = await settleLimited(this.listLimit, generations, async (selected): Promise<Discovered | undefined> => {
       signal?.throwIfAborted()
+      let identity: JsonlPhysicalIdentity
       try {
-        return { selected, metadata: await this.readGenerationHeader(selected, undefined, signal) }
+        identity = await stat(selected.sourcePath, { bigint: true })
       } catch (error: unknown) {
-        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) {
-          return { selected, metadata: undefined }
-        }
+        signal?.throwIfAborted()
+        if (isENOENT(error)) return undefined
         throw error
       }
+      signal?.throwIfAborted()
+      const revision = fileRevision(identity)
+      const memoized = this.headerMemo.get(selected.sourcePath)
+      if (memoized?.revision === revision) return { selected, metadata: memoized.metadata, identity }
+      let metadata: GenerationHeader | undefined
+      try {
+        metadata = await this.readGenerationHeader(selected, undefined, signal)
+      } catch (error: unknown) {
+        if (!(error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError)) throw error
+      }
+      this.headerMemo.set(selected.sourcePath, { revision, metadata })
+      return { selected, metadata, identity }
     })
-    const artifacts: Array<GenerationHeader & { path: string; sourceVersion: number }> = []
+    const artifacts: StatArtifact[] = []
     const ids = new Set<SessionId>()
     for (const outcome of headers) {
       if (outcome.status === 'rejected') throw outcome.reason
-      const { selected, metadata } = outcome.value
+      if (outcome.value === undefined) continue
+      const { selected, metadata, identity } = outcome.value
       if (metadata === undefined) continue
       if (ids.has(metadata.header.id)) {
         throw new Error(`duplicate JSONL session id "${metadata.header.id}" appears in multiple project directories`)
       }
       ids.add(metadata.header.id)
-      artifacts.push({ ...metadata, path: selected.sourcePath, sourceVersion: selected.sourceVersion })
+      artifacts.push({
+        ...metadata,
+        // A copy: the memo keeps the header it read, and a caller owns what it is handed.
+        header: { ...metadata.header },
+        path: selected.sourcePath,
+        sourceVersion: selected.sourceVersion,
+        identity,
+      })
     }
     signal?.throwIfAborted()
+    // Only a complete listing knows which files are gone.
+    const found = new Set(generations.map(selected => selected.sourcePath))
+    for (const path of this.headerMemo.keys()) {
+      if (!found.has(path)) this.headerMemo.delete(path)
+    }
     return artifacts
   }
 

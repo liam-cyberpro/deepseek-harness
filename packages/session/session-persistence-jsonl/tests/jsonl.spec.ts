@@ -32,6 +32,8 @@ const statRace = vi.hoisted(() => ({
 const statFailure = vi.hoisted(() => ({
   path: undefined as string | undefined,
   error: undefined as Error | undefined,
+  /** Runs when the stat of `path` starts, before it fails or answers. */
+  onStat: undefined as (() => void) | undefined,
 }))
 
 const readdirFailure = vi.hoisted(() => ({
@@ -90,6 +92,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     stat: (async (...args: Parameters<typeof actual.stat>) => {
       if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.stat(...args))
+      if (String(args[0]) === statFailure.path) statFailure.onStat?.()
       if (String(args[0]) === statFailure.path && statFailure.error !== undefined) throw statFailure.error
       const identity = await actual.stat(...args)
       if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
@@ -326,6 +329,7 @@ afterEach(async () => {
   pausedRead.finished = undefined
   statFailure.path = undefined
   statFailure.error = undefined
+  statFailure.onStat = undefined
   readdirFailure.path = undefined
   readdirFailure.error = undefined
   vi.restoreAllMocks()
@@ -2065,14 +2069,15 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   it('omits a listed artifact removed after discovery', async () => {
     const m = meta('vanishing-snapshot')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    // Discovery stats each selected file; one removed after the directories were read is omitted.
     const persistence = ctx.sessionPersistence as unknown as {
-      listArtifacts(): Promise<Array<{ header: SessionHeader; path: string }>>
+      listGenerations(): Promise<Array<{ sourcePath: string }>>
     }
-    const listArtifacts = persistence.listArtifacts.bind(persistence)
-    const discovery = vi.spyOn(persistence, 'listArtifacts').mockImplementation(async () => {
-      const artifacts = await listArtifacts()
-      await rm(artifacts[0]!.path)
-      return artifacts
+    const listGenerations = persistence.listGenerations.bind(persistence)
+    const discovery = vi.spyOn(persistence, 'listGenerations').mockImplementation(async () => {
+      const generations = await listGenerations()
+      await rm(generations[0]!.sourcePath)
+      return generations
     })
 
     await expect(ctx.sessionPersistence.list()).resolves.toEqual([])
@@ -2080,16 +2085,14 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   })
 
   it('surfaces non-ENOENT stat failures during listing', async () => {
-    const persistence = ctx.sessionPersistence as unknown as {
-      listArtifacts(): Promise<Array<{ header: SessionHeader; path: string }>>
-    }
-    const discovery = vi.spyOn(persistence, 'listArtifacts').mockResolvedValue([{
-      header: meta('snapshot-stat-failure'),
-      path: `${root}\0snapshot-stat-failure`,
-    }])
-
-    await expect(ctx.sessionPersistence.list()).rejects.toThrow(/null bytes/)
-    discovery.mockRestore()
+    const m = meta('snapshot-stat-failure', '/work')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    statFailure.path = rawLogPath(root, '/work', m.id)
+    statFailure.error = Object.assign(new Error('EACCES: denied'), { code: 'EACCES' })
+    await expect(ctx.sessionPersistence.list()).rejects.toBe(statFailure.error)
+    // A file that vanished at its stat is omitted, as before.
+    statFailure.error = Object.assign(new Error('ENOENT: vanished'), { code: 'ENOENT' })
+    await expect(ctx.sessionPersistence.list()).resolves.toEqual([])
   })
 
   it('forwards list cancellation and awaits in-flight discovery cleanup', async () => {
@@ -2122,23 +2125,17 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await expect(pending).rejects.toBe(reason)
   })
 
-  it('checks cancellation after an uncancellable list stat settles', async () => {
-    const m = meta('snapshot-stat-cancellation')
+  it.each(['answers', 'fails with ENOENT'] as const)('checks cancellation after an uncancellable list stat %s', async (outcome) => {
+    const m = meta('snapshot-stat-cancellation', '/work')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
-    const persistence = ctx.sessionPersistence as unknown as {
-      listArtifacts(signal?: AbortSignal): Promise<Array<{ header: SessionHeader; path: string }>>
-    }
-    const discovery = vi.spyOn(persistence, 'listArtifacts').mockResolvedValue([{
-      header: m,
-      path: rawLogPath(root, m.cwd, m.id),
-    }])
     const reason = new Error('JSONL list stat cancelled')
     const controller = new AbortController()
-    const pending = ctx.sessionPersistence.list({ signal: controller.signal })
-    queueMicrotask(() => { controller.abort(reason) })
+    statFailure.path = rawLogPath(root, '/work', m.id)
+    if (outcome === 'fails with ENOENT') statFailure.error = Object.assign(new Error('ENOENT: vanished'), { code: 'ENOENT' })
+    // The stat is already running when the listing is cancelled and cannot itself be cancelled.
+    statFailure.onStat = () => { controller.abort(reason) }
 
-    await expect(pending).rejects.toBe(reason)
-    expect(discovery).toHaveBeenCalledWith(controller.signal)
+    await expect(ctx.sessionPersistence.list({ signal: controller.signal })).rejects.toBe(reason)
   })
 })
 
