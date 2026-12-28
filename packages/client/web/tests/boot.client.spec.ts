@@ -104,6 +104,67 @@ describe('bootstrap failure rendering', () => {
     }
   })
 
+  it('rejects startup for a failed plugin the Host row requires, instead of mounting without it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const host = globalThis as { __DSH_BOOT_PAGE__?: unknown }
+    host.__DSH_BOOT_PAGE__ = { plain: true, failureTitle: 'Deus could not start.', required: ['broken', 'not in this graph'] }
+    const container = document.createElement('div')
+    document.body.append(container)
+    const target = installFacade()
+    const entries: WebBootEntry[] = [
+      { id: 'broken', url: '/broken.js', rev: '1' },
+      { id: 'renderer', url: '/renderer.js', rev: '1' },
+    ]
+    win.__DSH_BOOT__ = {
+      rev: 'graph',
+      entries,
+      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: entries.map(row => row.id) }],
+    }
+    const mounted = vi.fn<(element: HTMLElement) => () => void>(() => () => {})
+    const entry = new AppWebEntry(container, {
+      loadBundle: async () => {
+        target.load({ id: 'broken', factory: () => ({ apply() { throw new Error('plugin activation failed') } }) })
+        target.load({
+          id: 'renderer',
+          factory: () => ({ apply: (ctx: Context) => { ctx.reflect.provide('uiRenderer', { mount: mounted }) } }),
+        })
+      },
+    })
+    try {
+      await entry.run()
+      expect(mounted).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('Deus could not start.')
+      expect(container.textContent).toContain('broken (required): failed: Error: plugin activation failed')
+      expect(container.querySelector('button')?.textContent).toBe('Reload')
+    } finally {
+      delete host.__DSH_BOOT_PAGE__
+      await entry.dispose()
+    }
+  })
+
+  it('uses a row that an asynchronous bootstrap sets after construction', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const host = globalThis as { __DSH_BOOT_PAGE__?: unknown; __DSH_BOOT_READY__?: { promise: Promise<unknown> } }
+    const gate = Promise.withResolvers<undefined>()
+    host.__DSH_BOOT_READY__ = gate
+    const container = document.createElement('div')
+    document.body.append(container)
+    const entry = new AppWebEntry(container)
+    const running = entry.run()
+    try {
+      host.__DSH_BOOT_PAGE__ = { plain: true, failureTitle: 'Deus could not start.', failureText: 'Reload the page to try again.' }
+      gate.resolve(undefined)
+      await running
+      expect(container.textContent).toContain('Deus could not start.')
+      expect(container.textContent).toContain('Reload the page to try again.')
+      expect(container.textContent).not.toContain('Failed to load plugins')
+    } finally {
+      delete host.__DSH_BOOT_PAGE__
+      delete host.__DSH_BOOT_READY__
+      await entry.dispose()
+    }
+  })
+
   it.each([false, true])('mounts past a failed optional plugin without a failure report with carrier presentation=%s', async (carrier) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

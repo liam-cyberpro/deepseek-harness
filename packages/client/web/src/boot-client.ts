@@ -40,6 +40,8 @@ export interface ClientBootOptions {
   readonly modules: ClientModuleLoader
   /** Parsed manifest whose `plugins` rows become Loader entries (entry name = row id). */
   readonly manifest: BootManifest
+  /** Entry names that must activate, beyond the built-in list. A name absent from the manifest has no effect. */
+  readonly required?: readonly string[] | undefined
   /** Per-entry state reporting (the boot page); omitted when no one renders progress. */
   readonly onEntryState?: (name: string, state: EntryStateLabel) => void
 }
@@ -74,7 +76,7 @@ export async function bootClient(options: ClientBootOptions): Promise<void> {
   }
 
   await loader.await()
-  await assertEntriesActive(ctx, options.modules)
+  await assertEntriesActive(ctx, options.modules, undefined, options.required)
 }
 
 /**
@@ -89,6 +91,7 @@ export async function bootClient(options: ClientBootOptions): Promise<void> {
  *   failed to import or was rejected at creation (its module exports no plugin); like the
  *   Host audit's `failed to import`, both are reported as an import failure.
  * @param warn - sink for the optional-entry warning.
+ * @param required - entry names required beyond the built-in list.
  * @returns resolves after any optional-entry warning.
  * @throws {Error} rejects when a required entry is inactive, listing every non-active entry with its
  *   reason and marking the required ones; no warning is written in that case.
@@ -97,6 +100,7 @@ export async function assertEntriesActive(
   ctx: Context,
   modules: Pick<ClientModuleLoader, 'importError'>,
   warn: (message: string) => void = (message) => { console.warn(message) },
+  required: readonly string[] = [],
 ): Promise<void> {
   const failures: { name: string; reason: string }[] = []
   for (const entry of ctx.loader.entries()) {
@@ -123,11 +127,11 @@ export async function assertEntriesActive(
     }
   }
   if (failures.length === 0) return
-  const isRequired = (name: string): boolean => requiredClientEntryNames.has(name)
-  const required = failures.filter(({ name }) => isRequired(name)).length
-  if (required > 0) {
+  const isRequired = (name: string): boolean => requiredClientEntryNames.has(name) || required.includes(name)
+  const requiredCount = failures.filter(({ name }) => isRequired(name)).length
+  if (requiredCount > 0) {
     const lines = failures.map(({ name, reason }) => `${name}${isRequired(name) ? ' (required)' : ''}: ${reason}`)
-    throw new Error(`web boot: ${String(required)} required ${entryNoun(required)} did not activate\n${lines.join('\n')}`)
+    throw new Error(`web boot: ${String(requiredCount)} required ${entryNoun(requiredCount)} did not activate\n${lines.join('\n')}`)
   }
   const lines = failures.map(({ name, reason }) => `${name}: ${reason}`)
   warn(`web boot: warning: ${String(failures.length)} ${entryNoun(failures.length)} did not activate\n${lines.join('\n')}`)

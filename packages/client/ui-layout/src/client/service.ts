@@ -30,7 +30,8 @@ export interface ILayout {
   readonly panelInfo: HostObservable<PanelInfo>
   /**
    * Whether a `hideSidebar()` hold currently hides the sidebar column: true
-   * while a hold is alive and the frame has no drawer. Lets a plugin that
+   * while a hold is alive and the frame has no drawer, or while a hold that
+   * includes the drawer is alive. Lets a plugin that
    * normally draws in the sidebar draw elsewhere meanwhile.
    */
   readonly sidebarHidden: HostObservable<boolean>
@@ -57,9 +58,11 @@ export interface ILayout {
    * (frames below 768px without a Windows caption) is unchanged; a hold taken
    * while one applies takes effect once the frame has none. A hold outlives its taker unless the taker ties it to
    * its own lifetime: `ctx.effect(() => ctx.layout.hideSidebar(), 'label')`.
+   * @param options - `drawer: true` also hides the narrow drawer, its mask and its reopen controls: for a
+   *   plugin that offers its own way to everything in the sidebar at every width. The default leaves the drawer as it is.
    * @returns release function; calling it again has no effect.
    */
-  hideSidebar(): () => void
+  hideSidebar(options?: { readonly drawer?: boolean }): () => void
   /**
    * Report the right panel's presentation without changing its expanded state.
    * @param track - whether the normal panel width reserves a grid track,
@@ -116,13 +119,14 @@ export class LayoutController implements ILayout {
   }
 
   /** Take one sidebar hold; the returned release gives that hold back once. */
-  hideSidebar(): () => void {
-    this.panels.holdSidebar()
+  hideSidebar(options?: { readonly drawer?: boolean }): () => void {
+    const drawer = options?.drawer === true
+    this.panels.holdSidebar(drawer)
     let released = false
     return () => {
       if (released) return
       released = true
-      this.panels.releaseSidebar()
+      this.panels.releaseSidebar(drawer)
     }
   }
 

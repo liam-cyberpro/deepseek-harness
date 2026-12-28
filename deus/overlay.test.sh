@@ -11,11 +11,16 @@ trap 'rm -rf "$T"' EXIT
 bad=0; n=0
 A=lib/node_modules/@deepseek-ai/dsh; M=$A/node_modules/@deepseek-ai; PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation ui-input-trigger"
 named() { echo "{\"name\": \"@deepseek-ai/dsh-client-$1\"}"; }
+shell_named() { echo '{"name": "@deepseek-ai/dsh-web-frontend"}'; }
 version() {
   mkdir -p "$1/$A"; echo '{"version": "9.9.9"}' > "$1/$A/package.json"
   for p in $PK; do mkdir -p "$1/$M/dsh-client-$p/lib"; echo old > "$1/$M/dsh-client-$p/lib/client.js"; named "$p" > "$1/$M/dsh-client-$p/package.json"; done
+  mkdir -p "$1/$M/dsh-web-frontend/dist/assets"; echo old > "$1/$M/dsh-web-frontend/dist/index.html"; echo old > "$1/$M/dsh-web-frontend/dist/assets/index-old.js"; shell_named > "$1/$M/dsh-web-frontend/package.json"
 }
-clone() { for p in $PK; do mkdir -p "$1/packages/client/$p/lib"; echo new > "$1/packages/client/$p/lib/client.js"; named "$p" > "$1/packages/client/$p/package.json"; done; }
+clone() {
+  for p in $PK; do mkdir -p "$1/packages/client/$p/lib"; echo new > "$1/packages/client/$p/lib/client.js"; named "$p" > "$1/packages/client/$p/package.json"; done
+  mkdir -p "$1/apps/web/dist/assets" "$1/apps/web/dist/preview"; echo new > "$1/apps/web/dist/index.html"; echo new > "$1/apps/web/dist/assets/index-new.js"; echo new > "$1/apps/web/dist/preview.html"; echo new > "$1/apps/web/dist/preview/x"; shell_named > "$1/apps/web/package.json"
+}
 fresh() { n=$((n + 1)); C="$T/c$n"; version "$C"; }
 sums() { find "$T/v" -type f | sort | xargs shasum | shasum; }
 # check NAME EXIT WORDS COPY [LAUNCHER] [CLONE]: WORDS = what it must say, so a case cannot pass by another refusal
@@ -54,6 +59,8 @@ mkdir -p "$T/unbuilt/packages/client/ui-layout"; named ui-layout > "$T/unbuilt/p
 cp -R "$T/clone" "$T/linked"; ln -s /etc "$T/linked/packages/client/ui-conversation/lib/out"; check "a link in the clone" 2 "a link in" "$C" "$T/launcher" "$T/linked"
 clone "$T/nomenu"; rm -rf "$T/nomenu/packages/client/ui-input-trigger/lib"; check "the input trigger package not built" 2 "ui-input-trigger is not built" "$C" "$T/launcher" "$T/nomenu"
 
+clone "$T/noshell"; rm -rf "$T/noshell/apps/web/dist"; check "the page shell not built" 2 "web-shell is not built" "$C" "$T/launcher" "$T/noshell"
+fresh; ln -s /etc "$C/$M/dsh-web-frontend/dist/out"; check "a link in the page shell" 2 "a link in" "$C"
 fresh; ln -s "$T/v/live" "$C/$M/dsh-client-ui-conversation/lib/out"; check "a link in the last package" 2 "a link in" "$C"
 fresh; ln -s /nowhere "$C/$M/dsh-client-ui-conversation/locale"; check "a link to nowhere" 2 "a link in" "$C"
 fresh; ln -f "$T/v/live/$M/dsh-client-ui-sidebar/lib/client.js" "$C/$M/dsh-client-ui-sidebar/lib/client.js"; check "a hard link to a live file" 2 "a hard link in" "$C"
@@ -69,5 +76,8 @@ check "the same copy again" 0 "overlay in" "$C"
 if ! { [ "$(cat "$C/$M/dsh-client-ui-conversation/lib/client.js")" = new ] && grep -q '"base": "9.9.9"' "$C/DEUS-OVERLAY.json" && grep -q '"dirty": false' "$C/DEUS-OVERLAY.json"; }; then echo "BAD the good copy is not right"; bad=1; fi
 [ "$(cat "$C/$M/dsh-client-ui-input-trigger/lib/client.js")" = new ] || { echo "BAD the good copy lacks the input trigger package"; bad=1; }
 grep -q '"dsh-client-ui-input-trigger/lib/client.js"' "$C/DEUS-OVERLAY.json" || { echo "BAD DEUS-OVERLAY.json does not list the input trigger package"; bad=1; }
+S="$C/$M/dsh-web-frontend/dist"
+{ [ "$(cat "$S/index.html")" = new ] && [ -f "$S/assets/index-new.js" ] && [ ! -e "$S/assets/index-old.js" ] && [ ! -e "$S/preview.html" ] && [ ! -e "$S/preview" ]; } || { echo "BAD the good copy has not the new page shell, or carries an old or preview file"; bad=1; }
+grep -q '"dsh-web-frontend/dist/index.html"' "$C/DEUS-OVERLAY.json" || { echo "BAD DEUS-OVERLAY.json does not list the page shell"; bad=1; }
 [ "$before" = "$(sums)" ] || { echo "BAD the live folder changed"; bad=1; }
 exit $bad
