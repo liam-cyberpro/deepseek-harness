@@ -890,6 +890,37 @@ describe('AppFrame sidebar holds', () => {
     expect(getByTestId('sidebar-content').parentElement!.hasAttribute('inert')).toBe(false)
   })
 
+  it('hides the drawer and its reopen controls while a hold that includes the drawer is alive', () => {
+    frameWidth = 390
+    const { frame, instance, getByTestId, sidebarOwner } = mountFrame()
+    expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
+    act(() => { instance.actions.toggleSidebar() })
+    act(() => { instance.actions.holdSidebar(true) })
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(true)
+    expect(frame.querySelector('[data-shell-leading]')).toBeNull()
+    expect(sidebarOwner()).toMatchObject({ collapsed: true, width: 0 })
+    expect(frame.querySelector('[data-sidebar-mask]')).toBeNull()
+    const column = getByTestId('sidebar-content').parentElement!
+    expect(column.hasAttribute('inert')).toBe(true)
+    expect(column.getAttribute('aria-hidden')).toBe('true')
+    act(() => { instance.actions.releaseSidebar(true) })
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
+  })
+
+  it('keeps the drawer while only plain holds are alive, and counts both kinds apart', () => {
+    frameWidth = 390
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.holdSidebar(); instance.actions.holdSidebar(true) })
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+    act(() => { instance.actions.releaseSidebar(true) })
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(false)
+    expect(instance.getSnapshot().layoutInfo).toMatchObject({ sidebarHolds: 1, drawerHolds: 0 })
+    resize(900)
+    expect(frame.hasAttribute('data-sidebar-hidden')).toBe(true)
+  })
+
   it('hides a Windows caption window narrower than 768px too, since it has no drawer', () => {
     document.documentElement.setAttribute('data-windows-titlebar', '')
     try {

@@ -279,7 +279,7 @@ export function AppFrame({
   // whole and was corrected two frames later — visible jitter. cols keeps only
   // the discrete decisions (track present, collapse state) and the drag base.
   const rightbarMax = cols.rightbar === 0 ? 0 : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO)
-  const sidebarWidth = drawer
+  const sidebarWidth = drawer && !sidebarHidden
     ? Math.min(layoutInfo.sidebar || SIDEBAR_DEFAULT, Math.max(0, viewport - 48))
     : cols.sidebar
   const sidebar = useMemo(() => renderSlot('sidebar', {
@@ -296,7 +296,7 @@ export function AppFrame({
   // AppFrame.module.css reserves clearance for the seat's rendered controls.
   // A held sidebar has no reopen controls to seat.
   const leading = useMemo(() => renderSlot('shell.leading', {}), [renderSlot])
-  const leadingMounted = drawer || (darwin && sidebarCollapsed && !sidebarHidden)
+  const leadingMounted = !sidebarHidden && (drawer || (darwin && sidebarCollapsed))
 
   return (
     <div
@@ -310,7 +310,7 @@ export function AppFrame({
       }}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-sidebar-hidden={sidebarHidden || undefined}
-      data-sidebar-drawer={drawer || undefined}
+      data-sidebar-drawer={(drawer && !sidebarHidden) || undefined}
       data-sidebar-instant={drawer && sidebarCollapsed && sidebarTransition.instant || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
@@ -323,10 +323,10 @@ export function AppFrame({
         useSessions={useSessions}
         usePanelInfo={usePanelInfo}
       />
-      {drawer && <div className={css.drawerMask} data-sidebar-mask aria-hidden="true"
+      {drawer && !sidebarHidden && <div className={css.drawerMask} data-sidebar-mask aria-hidden="true"
         onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />}
       <div className={css.sidebarCol}
-        style={drawer ? { width: sidebarWidth } : undefined}
+        style={drawer && !sidebarHidden ? { width: sidebarWidth } : undefined}
         aria-hidden={sidebarHidden || undefined}
         {...{ inert: (drawer && sidebarCollapsed) || sidebarHidden ? '' : undefined }}>
         {sidebar}

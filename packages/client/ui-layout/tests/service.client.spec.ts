@@ -52,6 +52,15 @@ describe('LayoutController', () => {
     expect(service.sidebarHidden).toBe(hidden)
   })
 
+  it('passes the drawer choice with the hold and with its release', () => {
+    const panels = fakePanels()
+    const service = new LayoutController(panels, () => true, createSnapshotStore({ activePanelId: null }), createSnapshotStore(false))
+    service.hideSidebar({ drawer: true })()
+    service.hideSidebar()()
+    expect(vi.mocked(panels.holdSidebar).mock.calls).toEqual([[true], [false]])
+    expect(vi.mocked(panels.releaseSidebar).mock.calls).toEqual([[true], [false]])
+  })
+
   it('takes one hold per hideSidebar call and gives each back once', () => {
     const panels = fakePanels()
     const service = new LayoutController(panels, () => true, createSnapshotStore({ activePanelId: null }), createSnapshotStore(false))

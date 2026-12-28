@@ -2,7 +2,8 @@
 # overlay.sh CLONE COPY [LAUNCHER]: puts the built packages of this DSH branch into a COPY of an installed DSH version. Every check comes before the first write.
 # LAUNCHER (default ~/.local/share/dsh/dsh-wrapper.sh) names the live version folder in exactly one line: DSH_VERSION_DIR="/plain/path".
 # Refuses: the live folder (or no launcher, or no such line), a link in the package parts on either side or at the manifest, a hard link in the copy, a package of another name, a clone that is not
-# built. Leaves DEUS-OVERLAY.json in the copy: base version, commit, and the checksums of each package's lib/client.js and lib/index.js. Test: overlay.test.sh
+# built. Leaves DEUS-OVERLAY.json in the copy: base version, commit, and the checksums of each package's lib/client.js and lib/index.js, and of the page shell's index.html (it names its
+# files by their content). The page shell (apps/web, installed as dsh-web-frontend) goes along without its preview page, as in a release. Test: overlay.test.sh
 set -euo pipefail
 unset CDPATH
 no() { echo "refused: $1" >&2; exit 2; }
@@ -21,13 +22,20 @@ LIVE=$(real "$LINE") || no "the live folder $LINE is not there"
 ! within "$LIVE" "$C" || no "$C holds the live version"
 A="$C/lib/node_modules/@deepseek-ai/dsh"; M="$A/node_modules/@deepseek-ai"
 [ "$(real "$M")" = "$M" ] || no "no DSH of its own in $C"
-PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation ui-input-trigger"
-PARTS="lib src locale README.md README.zh.md README.i18n.yaml"
+PK="ui-layout ui-sidebar ui-settings ui-settings-general ui-conversation ui-input-trigger web-shell"
+# where P is: its folder in the clone, its installed name, the parts that go along, the file that proves it is built
+place() {
+  case $1 in
+    web-shell) S="$B/apps/web"; NAME=dsh-web-frontend; PARTS="dist src"; BUILT=dist/index.html;;
+    *) S="$B/packages/client/$1"; NAME=dsh-client-$1; PARTS="lib src locale README.md README.zh.md README.i18n.yaml"; BUILT=lib/client.js;;
+  esac
+  D="$M/$NAME"
+}
 for p in $PK; do
-  S="$B/packages/client/$p"; D="$M/dsh-client-$p"
-  [ -f "$S/lib/client.js" ] || no "$p is not built in $B"
+  place "$p"
+  [ -f "$S/$BUILT" ] || no "$p is not built in $B"
   [ "$(real "$D")" = "$D" ] || no "$D is missing or a link"
-  for j in "$S/package.json" "$D/package.json"; do grep -q "\"name\": \"@deepseek-ai/dsh-client-$p\"" "$j" || no "$j is another package"; done
+  for j in "$S/package.json" "$D/package.json"; do grep -q "\"name\": \"@deepseek-ai/$NAME\"" "$j" || no "$j is another package"; done
   for f in $PARTS; do
     for q in "$S/$f" "$D/$f"; do
       [ -e "$q" ] || [ -L "$q" ] || continue
@@ -52,8 +60,9 @@ BASE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version
 command -v rsync > /dev/null || no "no rsync"
 
 for p in $PK; do
+  place "$p"
   for f in $PARTS; do
-    [ ! -e "$B/packages/client/$p/$f" ] || rsync -a --delete --exclude tsconfig.tsbuildinfo "$B/packages/client/$p/$f" "$M/dsh-client-$p/"
+    [ ! -e "$S/$f" ] || rsync -a --delete --exclude tsconfig.tsbuildinfo --exclude /dist/preview --exclude /dist/preview.html "$S/$f" "$D/"
   done
 done
 python3 - "$N" "$M" "$BASE" "$COMMIT" "$DIRTY" $PK <<'P'
@@ -61,10 +70,11 @@ import hashlib, json, os, sys
 out, m, base, commit, dirty, *pk = sys.argv[1:]
 files = {}
 for p in pk:
-    for f in ('lib/client.js', 'lib/index.js'):
-        q = f'{m}/dsh-client-{p}/{f}'
+    name = 'dsh-web-frontend' if p == 'web-shell' else f'dsh-client-{p}'
+    for f in ('lib/client.js', 'lib/index.js', 'dist/index.html'):
+        q = f'{m}/{name}/{f}'
         if os.path.exists(q):
-            files[f'dsh-client-{p}/{f}'] = hashlib.sha256(open(q, 'rb').read()).hexdigest()
+            files[f'{name}/{f}'] = hashlib.sha256(open(q, 'rb').read()).hexdigest()
 with open(out + '.new', 'x') as f:
     json.dump({'base': base, 'commit': commit, 'dirty': bool(dirty), 'files': files}, f, indent=1)
 os.replace(out + '.new', out)

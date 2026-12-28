@@ -29,6 +29,8 @@ type LayoutInfo = {
    * `sidebar` preference is left untouched.
    */
   sidebarHolds: number
+  /** Live holds that also hide the narrow drawer; counted apart from `sidebarHolds`. */
+  drawerHolds: number
   /** Last positive frame measurement; window width bootstraps the first render. */
   viewportWidth: number
   narrowExpanded: boolean
@@ -59,13 +61,13 @@ type LayoutInfo = {
 
 /**
  * Whether a `hideSidebar()` hold currently hides the sidebar column: at least
- * one hold is alive and the frame has no drawer. A drawer is unchanged, so a
- * hold has no effect while one applies.
+ * one hold is alive and the frame has no drawer, or one that includes the
+ * drawer is alive. A plain hold leaves a drawer unchanged.
  * @param info - the layout measurements and preferences.
  * @returns true while a hold hides the sidebar.
  */
-export function sidebarHeld(info: Pick<LayoutInfo, 'sidebarHolds' | 'viewportWidth'>): boolean {
-  return info.sidebarHolds > 0 && !hasDrawer(info.viewportWidth)
+export function sidebarHeld(info: Pick<LayoutInfo, 'sidebarHolds' | 'drawerHolds' | 'viewportWidth'>): boolean {
+  return info.drawerHolds > 0 || (info.sidebarHolds > 0 && !hasDrawer(info.viewportWidth))
 }
 
 /**
@@ -77,8 +79,8 @@ type LayoutActions = {
   retainMainPanels: (draft: LayoutState, panelIds: readonly string[]) => void
   setSidebar: (draft: LayoutState, px: number) => void
   toggleSidebar: (draft: LayoutState) => void
-  holdSidebar: (draft: LayoutState) => void
-  releaseSidebar: (draft: LayoutState) => void
+  holdSidebar: (draft: LayoutState, drawer?: boolean) => void
+  releaseSidebar: (draft: LayoutState, drawer?: boolean) => void
   setViewportWidth: (draft: LayoutState, width: number) => void
   setRightbar: (draft: LayoutState, px: number) => void
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void
@@ -101,6 +103,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       layoutInfo: {
         sidebar: SIDEBAR_DEFAULT,
         sidebarHolds: 0,
+        drawerHolds: 0,
         viewportWidth: window.innerWidth,
         narrowExpanded: false,
         rightbar: null,
@@ -134,11 +137,13 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded
         else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0
       },
-      holdSidebar: (d) => {
-        d.layoutInfo.sidebarHolds += 1
+      holdSidebar: (d, drawer?: boolean) => {
+        if (drawer === true) d.layoutInfo.drawerHolds += 1
+        else d.layoutInfo.sidebarHolds += 1
       },
-      releaseSidebar: (d) => {
-        d.layoutInfo.sidebarHolds = Math.max(0, d.layoutInfo.sidebarHolds - 1)
+      releaseSidebar: (d, drawer?: boolean) => {
+        if (drawer === true) d.layoutInfo.drawerHolds = Math.max(0, d.layoutInfo.drawerHolds - 1)
+        else d.layoutInfo.sidebarHolds = Math.max(0, d.layoutInfo.sidebarHolds - 1)
       },
       // Crossing the breakpoint in either direction drops the override: the
       // narrow default is auto-collapsed, the wide state is the preference.

@@ -70,6 +70,16 @@
   to { transform: rotate(360deg); }
 }
 
+/* Plain mode: only the background is drawn. A start that takes longer than a moment shows the spinner, so it never looks stuck. */
+.card[data-dsh-boot-plain] {
+  opacity: 0;
+  animation: reveal 200ms ease-out 1.2s forwards;
+}
+
+@keyframes reveal {
+  to { opacity: 1; }
+}
+
 .failed {
   max-width: 480px;
   display: flex;
@@ -101,4 +111,37 @@
   line-height: 18px;
   color: var(--dsw-alias-label-secondary, var(--dsh-boot-label-secondary));
   white-space: pre-wrap;
+}
+
+.failedText {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary, var(--dsh-boot-label-secondary));
+}
+
+.reload {
+  align-self: flex-start;
+  min-height: 44px;
+  margin-block: 8px;
+  padding: 0 20px;
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsh-boot-border));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, var(--dsh-boot-label-primary));
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.reload:focus-visible,
+.failed summary:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--dsh-boot-brand));
+  outline-offset: 2px;
+}
+
+.failed summary {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary, var(--dsh-boot-label-tertiary));
+  cursor: pointer;
 }
